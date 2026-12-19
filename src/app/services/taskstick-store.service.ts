@@ -19,11 +19,18 @@ import {
   GraphStats,
   IdeationWallSnapshot,
   WorkspaceZoneType,
-  BoardMeta
+  BoardMeta,
+  BusinessStreamId,
+  BusinessStreamMeta,
+  UnificationPreviewReport
 } from '../models/taskstick-graph.model';
 import { BoardSimilarityService } from './board-similarity.service';
+import { StreamUnifierService } from './stream-unifier.service';
+
+export const MASTER_BOARD_ID = 'board-master';
 
 export const DEFAULT_PERSISTENT_BOARDS: BoardMeta[] = [
+  { id: MASTER_BOARD_ID, kind: 'persistent', title: 'Tableau Maître (Vivant)', icon: '🌐', colorCode: '#ff7700', updatedAt: 0 },
   { id: 'board-home', kind: 'persistent', title: 'Maison & Famille', icon: '🏠', colorCode: '#10b981', updatedAt: 0 },
   { id: 'board-road', kind: 'persistent', title: 'Route & Perso', icon: '🚗', colorCode: '#3b82f6', updatedAt: 0 }
 ];
@@ -40,6 +47,7 @@ export class TaskstickStoreService {
   private storage = inject(StorageService);
   private workflowLayout = inject(WorkflowLayoutService);
   private similarity = inject(BoardSimilarityService);
+  readonly streamUnifier = inject(StreamUnifierService);
 
   // --- CORE STATE SIGNALS ---
   readonly notes = signal<ADHDPostItNote[]>([]);
@@ -69,6 +77,17 @@ export class TaskstickStoreService {
     return this.notes().filter(n => idSet.has(n.id));
   });
   private dismissedCarryOverBoards = new Set<string>();
+
+  // --- LIVING MASTER BOARD LENSES & HORIZON ---
+  readonly activeStreamLens = signal<BusinessStreamId | 'all'>('all');
+  readonly hideCompletedOnWall = signal<boolean>(false);
+  readonly fragmentedDailyBoardsCount = signal<number>(0);
+  readonly completedCountOnActiveBoard = computed<number>(() =>
+    this.notes().filter(n => this.isNoteCompleted(n)).length
+  );
+  readonly hasDirtyLegacyTitles = computed<boolean>(() =>
+    this.notes().some(n => /^(?:task:|event:|email:|\[\s*[xX✓vV ]?\s*\]|\([a-z]+\))/i.test(n.title.trim()))
+  );
 
   // --- UNDO / REDO STATE ---
   readonly canUndo = signal<boolean>(false);
@@ -620,12 +639,23 @@ export class TaskstickStoreService {
     return result;
   }
 
-  /** Filtered notes matching active color, tag, zone and search text */
+  /** Filtered notes matching active stream lens, horizon toggle, color, tag, zone and search text */
   readonly filteredNotes = computed(() => {
     const filter = this.activeFilter();
+    const streamLens = this.activeStreamLens();
+    const hideDone = this.hideCompletedOnWall();
     const q = (filter.searchQuery ?? '').toLowerCase().trim();
 
     return this.notes().filter(note => {
+      if (hideDone && this.isNoteCompleted(note)) {
+        return false;
+      }
+      if (streamLens !== 'all') {
+        const noteStream = note.businessStream || this.streamUnifier.categorizeStream(note.title, note.content, note.tags).id;
+        if (noteStream !== streamLens) {
+          return false;
+        }
+      }
       if (filter.selectedColor && filter.selectedColor !== 'all' && note.color !== filter.selectedColor) {
         return false;
       }
@@ -708,25 +738,26 @@ export class TaskstickStoreService {
 
   // --- ACTIONS & MUTATIONS ---
 
-  /** Initialize store by loading from IndexedDB / LocalStorage for selected date */
+  /** Initialize store: boots directly into Living Master Board when populated, else today's board */
   async initStore(): Promise<void> {
     try {
-      const todayKey = this.getTodayKey();
-      this.selectedDateKey.set(todayKey);
-
       await this.loadPersistentBoards();
 
-      let loadedNotes = await this.db.notes.where('zoneId').equals(todayKey).toArray();
+      const masterNotes = await this.db.notes.where('zoneId').equals(MASTER_BOARD_ID).toArray();
+      const todayKey = this.getTodayKey();
+      const bootKey = masterNotes.length > 0 ? MASTER_BOARD_ID : todayKey;
+      this.selectedDateKey.set(bootKey);
 
-      if (loadedNotes.length === 0) {
-        console.info(`[TaskstickStore] Nouvel espace pour aujourd'hui (${todayKey}) initialisé.`);
-        loadedNotes = [];
-      }
+      const loadedNotes = bootKey === MASTER_BOARD_ID
+        ? masterNotes
+        : await this.db.notes.where('zoneId').equals(todayKey).toArray();
 
       const loadedEdges = await this.db.edges.toArray();
       const loadedClusters = await this.db.clusters.toArray();
       const allZones = await this.db.zones.toArray();
-      const loadedZones = allZones.filter(z => !z.boardId || z.boardId === todayKey);
+      const loadedZones = allZones.filter(z =>
+        bootKey === MASTER_BOARD_ID ? z.boardId === MASTER_BOARD_ID : (!z.boardId || z.boardId === bootKey)
+      );
 
       this.notes.set(this.recalculateBlockedFlags(loadedNotes, loadedEdges));
       this.edges.set(loadedEdges);
@@ -734,7 +765,10 @@ export class TaskstickStoreService {
       this.zones.set(loadedZones);
       this.isInitialized.set(true);
       await this.refreshAvailableDates();
-      await this.detectPendingCarryOver(todayKey, loadedNotes);
+      await this.computeFragmentedBoardsStatus();
+      if (bootKey !== MASTER_BOARD_ID) {
+        await this.detectPendingCarryOver(todayKey, loadedNotes);
+      }
     } catch (err) {
       console.error('[TaskstickStore] Failed to initialize store:', err);
     }
@@ -757,10 +791,13 @@ export class TaskstickStoreService {
 
       const loadedEdges = await this.db.edges.toArray();
       const allZones = await this.db.zones.toArray();
-      const loadedZones = allZones.filter(z => !z.boardId || z.boardId === dateKey);
+      const loadedZones = allZones.filter(z =>
+        dateKey === MASTER_BOARD_ID ? z.boardId === MASTER_BOARD_ID : (!z.boardId || z.boardId === dateKey)
+      );
 
       this.notes.set(this.recalculateBlockedFlags(loadedNotes, loadedEdges));
       this.zones.set(loadedZones);
+      this.activeStreamLens.set('all');
       await this.detectPendingCarryOver(dateKey, loadedNotes);
       console.info(`[TaskstickStore] Switched to board ${dateKey}: ${loadedNotes.length} notes loaded.`);
     } catch (err) {
@@ -2430,7 +2467,271 @@ async fetchAllWorkspaceGraph(): Promise<{
 async reloadAfterSync(): Promise<void> {
   await this.loadPersistentBoards();
   await this.refreshAvailableDates();
+  await this.computeFragmentedBoardsStatus();
   await this.switchDate(this.selectedDateKey());
+}
+
+// =========================================================================
+// LIVING MASTER BOARD UNIFICATION, IN-PLACE CLEANUP & SMART LINEAGE ADD
+// =========================================================================
+
+private async gatherAllHistoricalNotesAndEdges(): Promise<{ notes: ADHDPostItNote[]; edges: PostItEdge[] }> {
+  // Ensure any unmigrated localStorage journals are imported into Dexie first
+  try {
+    await this.migrationAdapter.migrateLegacyLocalStorage();
+  } catch {
+    // ignore in test environments without full journals mock
+  }
+  const notes = await this.db.notes.toArray();
+  const edges = await this.db.edges.toArray();
+  return { notes, edges };
+}
+
+private async computeFragmentedBoardsStatus(): Promise<void> {
+  try {
+    const allNotes = await this.db.notes.toArray();
+    const masterCount = allNotes.filter(n => n.zoneId === MASTER_BOARD_ID).length;
+    const dailyKeys = new Set(
+      allNotes.map(n => n.zoneId || '').filter(k => /^\d{8}$/.test(k))
+    );
+    for (const d of this.storage.listDates()) {
+      if (/^\d{8}$/.test(d) && (localStorage.getItem(`journal-${d}`) || '').trim()) {
+        dailyKeys.add(d);
+      }
+    }
+    this.fragmentedDailyBoardsCount.set(masterCount === 0 && dailyKeys.size >= 2 ? dailyKeys.size : 0);
+  } catch {
+    this.fragmentedDailyBoardsCount.set(0);
+  }
+}
+
+/** Dry-run preview of merging all historical daily & persistent boards into the Living Master Board */
+async previewMasterUnification(): Promise<UnificationPreviewReport> {
+  const { notes, edges } = await this.gatherAllHistoricalNotesAndEdges();
+  return this.streamUnifier.buildUnifiedMasterGraph(notes, edges).preview;
+}
+
+/**
+ * Consolidates all fragmented daily & persistent boards chronologically into 'board-master'
+ * without deleting historical YYYYMMDD archives.
+ */
+async unifyAllHistoricalBoardsIntoMaster(): Promise<UnificationPreviewReport> {
+  this.recordSnapshot();
+  const { notes, edges } = await this.gatherAllHistoricalNotesAndEdges();
+  const { preview, masterNotes, masterEdges, masterZones } = this.streamUnifier.buildUnifiedMasterGraph(notes, edges);
+
+  // Replace previous board-master notes/zones cleanly while leaving historical YYYYMMDD records untouched
+  const prevMasterIds = notes.filter(n => n.zoneId === MASTER_BOARD_ID).map(n => n.id);
+  if (prevMasterIds.length > 0 && this.db.notes.bulkDelete) {
+    await this.db.notes.bulkDelete(prevMasterIds);
+  }
+
+  const allZones = await this.db.zones.toArray();
+  const prevMasterZoneIds = allZones.filter(z => z.boardId === MASTER_BOARD_ID).map(z => z.id);
+  if (prevMasterZoneIds.length > 0 && this.db.zones.bulkDelete) {
+    await this.db.zones.bulkDelete(prevMasterZoneIds);
+  }
+
+  if (masterNotes.length > 0) {
+    await this.db.notes.bulkPut(masterNotes);
+  }
+  if (masterEdges.length > 0) {
+    await this.db.edges.bulkPut(masterEdges);
+  }
+  if (masterZones.length > 0) {
+    await this.db.zones.bulkPut(masterZones);
+  }
+
+  const mergedAllEdges = [...edges.filter(e => !e.id.startsWith('medge-')), ...masterEdges];
+  this.selectedDateKey.set(MASTER_BOARD_ID);
+  this.activeStreamLens.set('all');
+  // Auto-enable Active Horizon when master board has > 18 notes and completed tasks exist
+  this.hideCompletedOnWall.set(masterNotes.length > 18 && preview.completedCount > 0);
+  this.edges.set(mergedAllEdges);
+  this.zones.set(masterZones);
+  this.notes.set(this.recalculateBlockedFlags(masterNotes, mergedAllEdges));
+  this.pendingCarryOver.set(null);
+  this.fragmentedDailyBoardsCount.set(0);
+  return preview;
+}
+
+/**
+ * In-place cleanup & stream categorization of the currently active board:
+ * strips 'task: (yellow)' / '[ ] (pink)' prefixes, categorizes streams, and auto-fits Stream Regions.
+ */
+async cleanAndCategorizeActiveBoard(): Promise<number> {
+  const current = this.notes();
+  if (current.length === 0) return 0;
+  this.recordSnapshot();
+
+  const boardKey = this.selectedDateKey();
+  const sanitized = current.map(n => this.streamUnifier.sanitizeLegacyNote(n));
+
+  // Group into clean Stream Regions for the active board
+  const byStream = new Map<BusinessStreamId, ADHDPostItNote[]>();
+  for (const s of this.streamUnifier.getStreams()) byStream.set(s.id, []);
+  for (const n of sanitized) {
+    byStream.get(n.businessStream || 'inbox_general')!.push(n);
+  }
+
+  const newZones: WhiteboardZone[] = [];
+  let zx = 60;
+  let zy = 70;
+  let rowMaxH = 0;
+  let colIdx = 0;
+  const cols = 3;
+
+  for (const sm of this.streamUnifier.getStreams()) {
+    const group = byStream.get(sm.id) || [];
+    if (group.length === 0) continue;
+    const usedCols = Math.min(cols, group.length);
+    const usedRows = Math.ceil(group.length / cols);
+    const zw = 88 + usedCols * 220 + Math.max(0, usedCols - 1) * 40;
+    const zh = 98 + usedRows * 175 + Math.max(0, usedRows - 1) * 36;
+
+    group.forEach((n, idx) => {
+      n.position = {
+        x: zx + 44 + (idx % cols) * 260,
+        y: zy + 58 + Math.floor(idx / cols) * 211
+      };
+    });
+
+    newZones.push({
+      id: `zone-${boardKey}-${sm.id}`,
+      label: `${sm.icon} ${sm.label} (${group.length})`,
+      colorCode: sm.hex,
+      boardId: boardKey,
+      bounds: { x: zx, y: zy, width: zw, height: zh }
+    });
+
+    rowMaxH = Math.max(rowMaxH, zh);
+    colIdx++;
+    if (colIdx >= 2) {
+      colIdx = 0;
+      zx = 60;
+      zy += rowMaxH + 80;
+      rowMaxH = 0;
+    } else {
+      zx += zw + 90;
+    }
+  }
+
+  const oldZoneIds = this.zones().map(z => z.id);
+  if (oldZoneIds.length > 0 && this.db.zones.bulkDelete) {
+    await this.db.zones.bulkDelete(oldZoneIds);
+  }
+  await this.db.notes.bulkPut(sanitized);
+  if (newZones.length > 0) {
+    await this.db.zones.bulkPut(newZones);
+  }
+
+  this.zones.set(newZones);
+  this.notes.set(this.recalculateBlockedFlags(sanitized, this.edges()));
+  return sanitized.length;
+}
+
+/**
+ * Smart voice/driving task addition:
+ * - Cleans & categorizes into a Business Stream
+ * - Checks existing tasks on the target board for duplicate (>= 0.85) or continuation (>= 0.36)
+ * - Auto-merges duplicate OR auto-links via 'depends_on' to its logical lineage predecessor!
+ */
+async addSmartTaskWithLineage(input: {
+  title: string;
+  content?: string;
+  boardKey?: string;
+  speakerTag?: string;
+  emphasis?: boolean;
+}): Promise<{
+  note: ADHDPostItNote;
+  stream: BusinessStreamMeta;
+  linkedTo?: ADHDPostItNote;
+  wasDuplicateMerged: boolean;
+}> {
+  const targetBoard = input.boardKey || this.selectedDateKey();
+  const extracted = this.migrationAdapter.extractStructuredTokens(input.title);
+  const stream = this.streamUnifier.categorizeStream(extracted.cleanTitle, input.content || '', extracted.tags);
+
+  const isCurrentBoard = targetBoard === this.selectedDateKey();
+  const boardNotes = isCurrentBoard
+    ? this.notes()
+    : (await this.fetchNotesForBoard(targetBoard)).notes;
+
+  const parentMatch = this.streamUnifier.findBestLineageParent(
+    {
+      title: extracted.cleanTitle,
+      content: input.content,
+      tags: extracted.tags,
+      businessStream: stream.id
+    },
+    boardNotes
+  );
+
+  const today = this.getTodayKey();
+
+  if (parentMatch && parentMatch.relation === 'duplicate') {
+    const existing = parentMatch.match;
+    const extraLine = input.content?.trim() ? `\n${input.content.trim()}` : '';
+    const updatedLog = [...(existing.evolutionLog || []), { dateKey: today, title: extracted.cleanTitle, status: 'open' as const }];
+    const patch: Partial<ADHDPostItNote> = {
+      status: 'open',
+      content: `${existing.content || ''}${extraLine}`.trim(),
+      lastTouchedDate: today,
+      rolloverCount: (existing.rolloverCount || 0) + 1,
+      evolutionLog: updatedLog
+    };
+    if (isCurrentBoard) {
+      await this.updateNote(existing.id, patch);
+    } else {
+      await this.db.notes.put({ ...existing, ...patch, updatedAt: Date.now() });
+    }
+    return { note: { ...existing, ...patch }, stream, linkedTo: existing, wasDuplicateMerged: true };
+  }
+
+  // Position near linked parent if available, else inside matching stream zone
+  const matchingZone = this.zones().find(z => z.id.endsWith(stream.id));
+  const spawnPos = parentMatch
+    ? { x: parentMatch.match.position.x + 250, y: parentMatch.match.position.y + 40 }
+    : matchingZone
+      ? { x: matchingZone.bounds.x + 50, y: matchingZone.bounds.y + 70 }
+      : { x: 140, y: 140 };
+
+  const newNote: ADHDPostItNote = {
+    id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: extracted.cleanTitle,
+    content: input.content || '',
+    color: input.emphasis ? 'pink' : stream.color,
+    status: 'open',
+    nature: 'action',
+    tags: Array.from(new Set([...extracted.tags, `stream-${stream.id}`, ...(input.emphasis ? ['important'] : [])])),
+    position: spawnPos,
+    zIndex: boardNotes.length + 1,
+    zoneId: targetBoard,
+    businessStream: stream.id,
+    speakerTag: input.speakerTag,
+    firstSeenDate: today,
+    lastTouchedDate: today,
+    lineageOriginId: parentMatch ? (parentMatch.match.lineageOriginId || parentMatch.match.id) : undefined,
+    evolutionLog: [{ dateKey: today, title: extracted.cleanTitle, status: 'open' }],
+    cognitiveLoad: input.emphasis ? 'high' : 'low',
+    estimatedMinutes: 15,
+    isBlocked: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+
+  this.recordSnapshot();
+  await this.db.notes.put(newNote);
+  if (isCurrentBoard) {
+    this.notes.update(list => [...list, newNote]);
+  }
+
+  if (parentMatch && parentMatch.relation === 'continuation') {
+    await this.addEdge(parentMatch.match.id, newNote.id, 'depends_on');
+    return { note: newNote, stream, linkedTo: parentMatch.match, wasDuplicateMerged: false };
+  }
+
+  return { note: newNote, stream, wasDuplicateMerged: false };
 }
 
 

@@ -18,6 +18,46 @@ export interface PostItEdge {
 export type WorkspaceZoneType = 'wall' | 'tasks' | 'lineage' | 'coach' | 'dashboard' | 'legacy_studio';
 export type BoardKind = 'persistent' | 'daily';
 
+export type BusinessStreamId =
+  | 'legal_admin'
+  | 'career_jobs'
+  | 'tech_projects'
+  | 'home_maintenance'
+  | 'road_errands'
+  | 'inbox_general';
+
+export interface BusinessStreamMeta {
+  id: BusinessStreamId;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  color: PostItColor;
+  hex: string;
+}
+
+export interface TaskEvolutionEntry {
+  dateKey: string;
+  title: string;
+  status: PostItStatus;
+}
+
+export interface UnificationPreviewReport {
+  sourceBoardCount: number;
+  rawNoteCount: number;
+  canonicalNoteCount: number;
+  duplicatesMerged: number;
+  openCount: number;
+  completedCount: number;
+  inferredFiliations: number;
+  byStream: Record<BusinessStreamId, number>;
+  sampleEvolutions: Array<{
+    title: string;
+    dates: string[];
+    finalStatus: PostItStatus;
+    stream: BusinessStreamId;
+  }>;
+}
+
 export interface BoardMeta {
   id: string;
   kind: BoardKind;
@@ -99,6 +139,13 @@ export interface ADHDPostItNote extends PostItNote {
   lineageOriginId?: string;
   rolloverCount?: number;
   speakerTag?: string;
+
+  /** Living Master Board stream & chronological evolution */
+  businessStream?: BusinessStreamId;
+  firstSeenDate?: string;
+  lastTouchedDate?: string;
+  completedAt?: number;
+  evolutionLog?: TaskEvolutionEntry[];
 
   /** AuDHD Actuation & Bottleneck Intelligence */
   enemy?: ParalysisEnemy;
