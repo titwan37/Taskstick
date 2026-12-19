@@ -15,6 +15,77 @@ export interface PostItEdge {
   label?: Partial<MultiLanguageContent>;
 }
 
+export type WorkspaceZoneType = 'wall' | 'tasks' | 'lineage' | 'coach' | 'dashboard' | 'legacy_studio';
+export type BoardKind = 'persistent' | 'daily';
+
+export interface BoardMeta {
+  id: string;
+  kind: BoardKind;
+  title: string;
+  icon: string;
+  colorCode?: string;
+  updatedAt: number;
+}
+
+export interface BoardSimilarityMatch {
+  activeNote: ADHDPostItNote;
+  incomingNote: ADHDPostItNote;
+  score: number;
+  reasons: string[];
+  matchKind: 'exact' | 'high_similarity' | 'lineage_rollover' | 'tag_cluster';
+}
+
+export interface KbFact {
+  id: string;
+  category: 'admin' | 'project' | 'home' | 'style' | 'contact';
+  content: string;
+  sourceDoc: string;
+  updatedAt: string;
+}
+
+export interface UserKnowledgeBase {
+  profile: {
+    role: string;
+    tonePreferences: string[];
+    languages: string[];
+  };
+  facts: KbFact[];
+}
+
+export interface SpeakerSegment {
+  id: string;
+  speaker: string;
+  transcript: string;
+  startMs: number;
+  durationMs: number;
+  rms: number;
+  pitchHz?: number;
+  emphasis: boolean;
+  nodeUsed: string;
+}
+
+export interface VoiceSessionRecord {
+  id: string;
+  boardId: string;
+  title: string;
+  createdAt: number;
+  segments: SpeakerSegment[];
+  consolidatedMarkdown?: string;
+  needsDeepReconsolidation?: boolean;
+}
+
+export interface TaskstickSyncBundle {
+  version: 3;
+  deviceId: string;
+  syncedAt: number;
+  boards: BoardMeta[];
+  notes: ADHDPostItNote[];
+  edges: PostItEdge[];
+  zones: WhiteboardZone[];
+  userKb: UserKnowledgeBase;
+  deletedIds?: string[];
+}
+
 export interface ADHDPostItNote extends PostItNote {
   /** Multilingual titles & notes for FR / EN / DE */
   translations?: Partial<MultiLanguageContent>;
@@ -23,6 +94,11 @@ export interface ADHDPostItNote extends PostItNote {
   cognitiveLoad: CognitiveLoad;
   estimatedMinutes: number;       // Time-boxing duration (e.g. 15, 30, 45, 60)
   isBlocked: boolean;             // Computed dynamically by DAG solver
+
+  /** Cross-day continuity & voice diarization lineage */
+  lineageOriginId?: string;
+  rolloverCount?: number;
+  speakerTag?: string;
 
   /** AuDHD Actuation & Bottleneck Intelligence */
   enemy?: ParalysisEnemy;

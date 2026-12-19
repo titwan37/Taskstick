@@ -17,8 +17,16 @@ import {
   PostItComplexity,
   CognitiveLoad,
   GraphStats,
-  IdeationWallSnapshot
+  IdeationWallSnapshot,
+  WorkspaceZoneType,
+  BoardMeta
 } from '../models/taskstick-graph.model';
+import { BoardSimilarityService } from './board-similarity.service';
+
+export const DEFAULT_PERSISTENT_BOARDS: BoardMeta[] = [
+  { id: 'board-home', kind: 'persistent', title: 'Maison & Famille', icon: '🏠', colorCode: '#10b981', updatedAt: 0 },
+  { id: 'board-road', kind: 'persistent', title: 'Route & Perso', icon: '🚗', colorCode: '#3b82f6', updatedAt: 0 }
+];
 
 export function getTodayDateKey(): string {
   const d = new Date();
@@ -31,12 +39,14 @@ export class TaskstickStoreService {
   private migrationAdapter = inject(StorageMigrationAdapter);
   private storage = inject(StorageService);
   private workflowLayout = inject(WorkflowLayoutService);
+  private similarity = inject(BoardSimilarityService);
 
   // --- CORE STATE SIGNALS ---
   readonly notes = signal<ADHDPostItNote[]>([]);
   readonly edges = signal<PostItEdge[]>([]);
   readonly clusters = signal<NoteCluster[]>([]);
   readonly zones = signal<WhiteboardZone[]>([]);
+  readonly persistentBoards = signal<BoardMeta[]>([...DEFAULT_PERSISTENT_BOARDS]);
   readonly activeFilter = signal<IdeationWallFilter>({
     selectedColor: 'all',
     selectedZone: 'all',
@@ -47,8 +57,18 @@ export class TaskstickStoreService {
   readonly availableDates = signal<string[]>([]);
   readonly isInitialized = signal<boolean>(false);
   readonly activeFocusNote = signal<ADHDPostItNote | null>(null);
-  readonly activeWorkspaceZone = signal<'wall' | 'tasks' | 'dashboard' | 'legacy_studio'>('wall');
+  readonly activeWorkspaceZone = signal<WorkspaceZoneType>('wall');
   readonly spotlightBottlenecksOnly = signal<boolean>(false);
+
+  // --- CONTINUITY & MULTI-SELECT SIGNALS (Taskstick v3) ---
+  readonly pendingCarryOver = signal<{ sourceBoardKey: string; openCount: number; previewTitles: string[] } | null>(null);
+  readonly selectedNoteIds = signal<string[]>([]);
+  readonly multiSelectMode = signal<boolean>(false);
+  readonly selectedNotes = computed<ADHDPostItNote[]>(() => {
+    const idSet = new Set(this.selectedNoteIds());
+    return this.notes().filter(n => idSet.has(n.id));
+  });
+  private dismissedCarryOverBoards = new Set<string>();
 
   // --- UNDO / REDO STATE ---
   readonly canUndo = signal<boolean>(false);
@@ -672,12 +692,12 @@ export class TaskstickStoreService {
   constructor() {
     this.initStore();
 
-    // Auto-save & sync effect on notes change
+    // Auto-save & sync effect on notes change (only sync legacy localStorage for daily YYYYMMDD keys)
     effect(() => {
       const currentNotes = this.notes();
       const dateKey = this.selectedDateKey();
 
-      if (this.isInitialized() && currentNotes.length > 0) {
+      if (this.isInitialized() && currentNotes.length > 0 && /^\d{8}$/.test(dateKey)) {
         // Persist to Dexie and sync back to legacy localStorage
         this.migrationAdapter.syncGraphToLegacyLocalStorage(dateKey, currentNotes).catch(err => {
           console.error('[TaskstickStore] Auto-sync failed:', err);
@@ -694,6 +714,8 @@ export class TaskstickStoreService {
       const todayKey = this.getTodayKey();
       this.selectedDateKey.set(todayKey);
 
+      await this.loadPersistentBoards();
+
       let loadedNotes = await this.db.notes.where('zoneId').equals(todayKey).toArray();
 
       if (loadedNotes.length === 0) {
@@ -703,7 +725,8 @@ export class TaskstickStoreService {
 
       const loadedEdges = await this.db.edges.toArray();
       const loadedClusters = await this.db.clusters.toArray();
-      const loadedZones = await this.db.zones.toArray();
+      const allZones = await this.db.zones.toArray();
+      const loadedZones = allZones.filter(z => !z.boardId || z.boardId === todayKey);
 
       this.notes.set(this.recalculateBlockedFlags(loadedNotes, loadedEdges));
       this.edges.set(loadedEdges);
@@ -711,18 +734,20 @@ export class TaskstickStoreService {
       this.zones.set(loadedZones);
       this.isInitialized.set(true);
       await this.refreshAvailableDates();
+      await this.detectPendingCarryOver(todayKey, loadedNotes);
     } catch (err) {
       console.error('[TaskstickStore] Failed to initialize store:', err);
     }
   }
 
-  /** Switch active date and load the corresponding board from IndexedDB / LocalStorage */
+  /** Switch active date or named persistent board and load its notes & board-scoped zones */
   async switchDate(dateKey: string): Promise<void> {
     try {
       this.selectedDateKey.set(dateKey);
+      this.clearSelection();
       let loadedNotes = await this.db.notes.where('zoneId').equals(dateKey).toArray();
 
-      if (loadedNotes.length === 0) {
+      if (loadedNotes.length === 0 && /^\d{8}$/.test(dateKey)) {
         const raw = localStorage.getItem(`journal-${dateKey}`);
         if (raw) {
           await this.migrationAdapter.migrateLegacyLocalStorage();
@@ -731,10 +756,15 @@ export class TaskstickStoreService {
       }
 
       const loadedEdges = await this.db.edges.toArray();
+      const allZones = await this.db.zones.toArray();
+      const loadedZones = allZones.filter(z => !z.boardId || z.boardId === dateKey);
+
       this.notes.set(this.recalculateBlockedFlags(loadedNotes, loadedEdges));
-      console.info(`[TaskstickStore] Switched to date ${dateKey}: ${loadedNotes.length} notes loaded.`);
+      this.zones.set(loadedZones);
+      await this.detectPendingCarryOver(dateKey, loadedNotes);
+      console.info(`[TaskstickStore] Switched to board ${dateKey}: ${loadedNotes.length} notes loaded.`);
     } catch (err) {
-      console.error(`[TaskstickStore] Failed to switch to date ${dateKey}:`, err);
+      console.error(`[TaskstickStore] Failed to switch to board ${dateKey}:`, err);
     }
   }
 
@@ -826,12 +856,16 @@ export class TaskstickStoreService {
   /** Delete a note and remove all incident edges */
   async deleteNote(id: string): Promise<void> {
     this.recordSnapshot();
+    const now = Date.now();
     await this.db.notes.delete(id);
+    await this.db.tombstones?.put({ id, deletedAt: now });
     const incidentEdges = this.edges().filter(e => e.sourceId === id || e.targetId === id);
     for (const e of incidentEdges) {
       await this.db.edges.delete(e.id);
+      await this.db.tombstones?.put({ id: e.id, deletedAt: now });
     }
 
+    this.selectedNoteIds.update(ids => ids.filter(nid => nid !== id));
     this.edges.update(edges => edges.filter(e => e.sourceId !== id && e.targetId !== id));
     this.notes.update(notes => {
       const remaining = notes.filter(n => n.id !== id);
@@ -1032,6 +1066,7 @@ export class TaskstickStoreService {
   async deleteEdge(edgeId: string): Promise<void> {
     this.recordSnapshot();
     await this.db.edges.delete(edgeId);
+    await this.db.tombstones?.put({ id: edgeId, deletedAt: Date.now() });
     this.edges.update(edges => edges.filter(e => e.id !== edgeId));
     this.notes.update(notes => this.recalculateBlockedFlags(notes, this.edges()));
   }
@@ -1389,6 +1424,7 @@ export class TaskstickStoreService {
       id,
       label: partial.label ?? 'Nouvelle Région',
       colorCode: partial.colorCode ?? '#ff7700',
+      boardId: partial.boardId ?? this.selectedDateKey(),
       bounds: partial.bounds ?? { x: 100, y: 100, width: 450, height: 350 }
     };
     await this.db.zones.put(newZone);
@@ -1412,6 +1448,7 @@ export class TaskstickStoreService {
   async deleteZone(id: string): Promise<void> {
     this.recordSnapshot();
     await this.db.zones.delete(id);
+    await this.db.tombstones?.put({ id, deletedAt: Date.now() });
     this.zones.update(zones => zones.filter(z => z.id !== id));
   }
 
@@ -1702,8 +1739,12 @@ async clearActiveBoard(onlyCompleted = false): Promise<number> {
   const deleteIds = new Set(notesToDelete.map(n => n.id));
   const remainingNotes = currentNotes.filter(n => !deleteIds.has(n.id));
 
-  // Delete target notes from IndexedDB
+  // Delete target notes from IndexedDB + record tombstones for LWW sync
+  const now = Date.now();
   await this.db.notes.bulkDelete(Array.from(deleteIds));
+  if (this.db.tombstones && deleteIds.size > 0) {
+    await this.db.tombstones.bulkPut(Array.from(deleteIds).map(id => ({ id, deletedAt: now })));
+  }
 
   // Delete incident edges connected to removed notes
   const currentEdges = this.edges();
@@ -1711,6 +1752,9 @@ async clearActiveBoard(onlyCompleted = false): Promise<number> {
     e => deleteIds.has(e.sourceId) || deleteIds.has(e.targetId)
   );
   await this.db.edges.bulkDelete(edgesToDelete.map(e => e.id));
+  if (this.db.tombstones && edgesToDelete.length > 0) {
+    await this.db.tombstones.bulkPut(edgesToDelete.map(e => ({ id: e.id, deletedAt: now })));
+  }
 
   const remainingEdges = currentEdges.filter(
     e => !deleteIds.has(e.sourceId) && !deleteIds.has(e.targetId)
@@ -1721,12 +1765,19 @@ async clearActiveBoard(onlyCompleted = false): Promise<number> {
     const zoneIds = this.zones().map(z => z.id);
     if (zoneIds.length > 0) {
       await this.db.zones.bulkDelete(zoneIds);
+      if (this.db.tombstones) {
+        await this.db.tombstones.bulkPut(zoneIds.map(id => ({ id, deletedAt: now })));
+      }
     }
     this.zones.set([]);
-    localStorage.removeItem(`journal-${dateKey}`);
-  } else {
+    if (/^\d{8}$/.test(dateKey)) {
+      localStorage.removeItem(`journal-${dateKey}`);
+    }
+  } else if (/^\d{8}$/.test(dateKey)) {
     await this.migrationAdapter.syncGraphToLegacyLocalStorage(dateKey, remainingNotes);
   }
+
+  this.selectedNoteIds.update(ids => ids.filter(id => !deleteIds.has(id)));
 
   this.edges.set(remainingEdges);
   this.notes.set(this.recalculateBlockedFlags(remainingNotes, remainingEdges));
@@ -1838,12 +1889,12 @@ async mergeWithBoard(
 
 /**
  * Core Graph Merger: Remaps IDs, resolves title collisions, offsets 2D coordinates,
- * and splices dependency edges without creating cycles.
+ * tracks lineageOriginId/rolloverCount, optionally imports zones, and splices dependency edges.
  */
 private async mergeNotesAndEdgesIntoActiveBoard(
   incomingNotes: ADHDPostItNote[],
   incomingEdges: PostItEdge[],
-  config: { deduplicateByTitle: boolean; autoLayout: boolean }
+  config: { deduplicateByTitle: boolean; autoLayout: boolean; incomingZones?: WhiteboardZone[] }
 ): Promise<number> {
   const activeDateKey = this.selectedDateKey();
   const existingNotes = this.notes();
@@ -1881,12 +1932,15 @@ private async mergeNotesAndEdgesIntoActiveBoard(
     } else {
       const newId = `note-${now}-${Math.random().toString(36).substring(2, 7)}`;
       idRemap.set(srcNote.id, newId);
+      const isCrossBoard = !!srcNote.zoneId && srcNote.zoneId !== activeDateKey;
 
       const clonedNote: ADHDPostItNote = {
         ...srcNote,
         id: newId,
         zoneId: activeDateKey,
         clusterId: undefined,
+        lineageOriginId: srcNote.lineageOriginId || srcNote.id,
+        rolloverCount: (srcNote.rolloverCount || 0) + (isCrossBoard ? 1 : 0),
         position: {
           x: Math.round((srcNote.position.x + offsetX) / 10) * 10,
           y: Math.round(srcNote.position.y / 10) * 10
@@ -1915,11 +1969,29 @@ private async mergeNotesAndEdgesIntoActiveBoard(
     if (!existingEdgeKeys.has(edgeKey)) {
       existingEdgeKeys.add(edgeKey);
       edgesToInsert.push({
-        id: `edge_${newSourceId}_${newTargetId}_${now}`,
+        id: `edge_${newSourceId}_${newTargetId}_${now}_${Math.random().toString(36).substring(2, 5)}`,
         sourceId: newSourceId,
         targetId: newTargetId,
         type: srcEdge.type,
         label: srcEdge.label
+      });
+    }
+  }
+
+  // Optionally import non-duplicate zones shifted horizontally
+  const zonesToInsert: WhiteboardZone[] = [];
+  if (config.incomingZones && config.incomingZones.length > 0) {
+    const existingZoneLabels = new Set(this.zones().map(z => z.label.trim().toLowerCase()));
+    for (const z of config.incomingZones) {
+      if (existingZoneLabels.has(z.label.trim().toLowerCase())) continue;
+      zonesToInsert.push({
+        ...z,
+        id: `zone-${now}-${Math.random().toString(36).substring(2, 6)}`,
+        boardId: activeDateKey,
+        bounds: {
+          ...z.bounds,
+          x: Math.round((z.bounds.x + offsetX) / 10) * 10
+        }
       });
     }
   }
@@ -1931,20 +2003,434 @@ private async mergeNotesAndEdgesIntoActiveBoard(
   if (edgesToInsert.length > 0) {
     await this.db.edges.bulkPut(edgesToInsert);
   }
+  if (zonesToInsert.length > 0) {
+    await this.db.zones.bulkPut(zonesToInsert);
+    this.zones.update(zs => [...zs, ...zonesToInsert]);
+  }
 
   const combinedNotes = [...existingNotes, ...notesToInsert];
   const combinedEdges = [...existingEdges, ...edgesToInsert];
 
   this.edges.set(combinedEdges);
   this.notes.set(this.recalculateBlockedFlags(combinedNotes, combinedEdges));
-  await this.migrationAdapter.syncGraphToLegacyLocalStorage(activeDateKey, combinedNotes);
+  if (/^\d{8}$/.test(activeDateKey)) {
+    await this.migrationAdapter.syncGraphToLegacyLocalStorage(activeDateKey, combinedNotes);
+  }
   await this.refreshAvailableDates();
+  this.pendingCarryOver.set(null);
 
   if (config.autoLayout && notesToInsert.length > 0) {
     await this.optimizeSpatialLayout();
   }
 
   return notesToInsert.length;
+}
+
+// =========================================================================
+// TASKSTICK v3: PERSISTENT BOARDS, CONTINUITY, SELECTIVE MERGE & MULTI-SELECT
+// =========================================================================
+
+/** Loads named persistent boards from Dexie, seeding defaults if absent */
+async loadPersistentBoards(): Promise<BoardMeta[]> {
+  try {
+    if (!this.db.boards) {
+      this.persistentBoards.set([...DEFAULT_PERSISTENT_BOARDS]);
+      return this.persistentBoards();
+    }
+    const existing = await this.db.boards.toArray();
+    const map = new Map<string, BoardMeta>();
+    for (const def of DEFAULT_PERSISTENT_BOARDS) {
+      map.set(def.id, { ...def });
+    }
+    for (const b of existing) {
+      map.set(b.id, b);
+    }
+    const list = Array.from(map.values());
+    if (existing.length === 0) {
+      await this.db.boards.bulkPut(list);
+    }
+    this.persistentBoards.set(list);
+    return list;
+  } catch {
+    this.persistentBoards.set([...DEFAULT_PERSISTENT_BOARDS]);
+    return this.persistentBoards();
+  }
+}
+
+/** Creates a new named persistent board (e.g. "Projets", "Garage", "Vacances") */
+async createCustomBoard(title: string, icon = '📋', colorCode = '#a855f7'): Promise<BoardMeta> {
+  const cleanTitle = title.trim() || 'Nouveau Tableau';
+  const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20);
+  const board: BoardMeta = {
+    id: `board-${slug}-${Date.now().toString(36).slice(-4)}`,
+    kind: 'persistent',
+    title: cleanTitle,
+    icon,
+    colorCode,
+    updatedAt: Date.now()
+  };
+  await this.db.boards?.put(board);
+  this.persistentBoards.update(list => [...list, board]);
+  return board;
+}
+
+/** Public helper returning notes & edges for any boardKey (daily or persistent) */
+async fetchNotesForBoard(boardKey: string): Promise<{ notes: ADHDPostItNote[]; edges: PostItEdge[]; zones: WhiteboardZone[] }> {
+  const data = await this.fetchBoardDataByDate(boardKey);
+  const allZones = await this.db.zones.toArray();
+  const zones = allZones.filter(z => z.boardId === boardKey);
+  return { ...data, zones };
+}
+
+/** Detects unfinished tasks from the most recent prior daily board when today's board is empty */
+private async detectPendingCarryOver(activeBoardKey: string, loadedNotes: ADHDPostItNote[]): Promise<void> {
+  if (!/^\d{8}$/.test(activeBoardKey) || loadedNotes.length > 0 || this.dismissedCarryOverBoards.has(activeBoardKey)) {
+    this.pendingCarryOver.set(null);
+    return;
+  }
+
+  const prevDates = this.availableDates().filter(d => /^\d{8}$/.test(d) && d !== activeBoardKey && d < activeBoardKey);
+  for (const prevKey of prevDates.slice(0, 5)) {
+    const { notes } = await this.fetchBoardDataByDate(prevKey);
+    const openActions = notes.filter(n => this.isNoteOpen(n) && !this.isThemaNote(n));
+    if (openActions.length > 0) {
+      this.pendingCarryOver.set({
+        sourceBoardKey: prevKey,
+        openCount: openActions.length,
+        previewTitles: openActions.slice(0, 3).map(n => n.title)
+      });
+      return;
+    }
+  }
+  this.pendingCarryOver.set(null);
+}
+
+dismissCarryOver(): void {
+  this.dismissedCarryOverBoards.add(this.selectedDateKey());
+  this.pendingCarryOver.set(null);
+}
+
+async carryOverFromPrevious(sourceBoardKey?: string): Promise<number> {
+  const key = sourceBoardKey || this.pendingCarryOver()?.sourceBoardKey;
+  if (!key) return 0;
+  const count = await this.reloadPreviousBoard(key, 'carry_over_open');
+  this.pendingCarryOver.set(null);
+  return count;
+}
+
+/** Cherry-pick selective merge from any board key or JSON snapshot */
+async mergeSelectiveNotes(
+  source: string | IdeationWallSnapshot,
+  selectedSourceIds: string[],
+  options: { autoLayout?: boolean; includeZones?: boolean } = {}
+): Promise<number> {
+  if (selectedSourceIds.length === 0) return 0;
+  this.recordSnapshot();
+
+  let incomingNotes: ADHDPostItNote[] = [];
+  let incomingEdges: PostItEdge[] = [];
+  let incomingZones: WhiteboardZone[] = [];
+
+  if (typeof source === 'string') {
+    const data = await this.fetchNotesForBoard(source);
+    incomingNotes = data.notes;
+    incomingEdges = data.edges;
+    incomingZones = data.zones;
+  } else {
+    incomingNotes = source.notes || [];
+    incomingEdges = source.edges || [];
+    incomingZones = source.zones || [];
+  }
+
+  const pickSet = new Set(selectedSourceIds);
+  const pickedNotes = incomingNotes.filter(n => pickSet.has(n.id));
+  const pickedEdges = incomingEdges.filter(e => pickSet.has(e.sourceId) && pickSet.has(e.targetId));
+
+  if (pickedNotes.length === 0) return 0;
+  return this.mergeNotesAndEdgesIntoActiveBoard(pickedNotes, pickedEdges, {
+    deduplicateByTitle: true,
+    autoLayout: options.autoLayout ?? false,
+    incomingZones: options.includeZones ? incomingZones : undefined
+  });
+}
+
+// --- MULTI-SELECT & BATCH OPERATIONS ---
+
+toggleNoteSelection(noteId: string, additive = true): void {
+  this.selectedNoteIds.update(current => {
+    if (!additive) {
+      return current.length === 1 && current[0] === noteId ? [] : [noteId];
+    }
+    return current.includes(noteId)
+      ? current.filter(id => id !== noteId)
+      : [...current, noteId];
+  });
+}
+
+setSelectedNotes(ids: string[]): void {
+  this.selectedNoteIds.set(Array.from(new Set(ids)));
+}
+
+clearSelection(): void {
+  this.selectedNoteIds.set([]);
+}
+
+/** Selects all notes intersecting a world-space lasso rectangle */
+selectNotesInWorldRect(rect: { x: number; y: number; width: number; height: number }): string[] {
+  const rx1 = Math.min(rect.x, rect.x + rect.width);
+  const ry1 = Math.min(rect.y, rect.y + rect.height);
+  const rx2 = Math.max(rect.x, rect.x + rect.width);
+  const ry2 = Math.max(rect.y, rect.y + rect.height);
+
+  const matched = this.filteredNotes()
+    .filter(n => {
+      const nw = n.size?.width || 210;
+      const nh = n.size?.height || 160;
+      return n.position.x < rx2 && n.position.x + nw > rx1 &&
+             n.position.y < ry2 && n.position.y + nh > ry1;
+    })
+    .map(n => n.id);
+
+  this.selectedNoteIds.set(matched);
+  return matched;
+}
+
+/** Rigid 1:1 translation of multiple selected notes relative to captured start positions */
+async translateNotesBatch(
+  initialPositions: Array<{ id: string; x: number; y: number }>,
+  dx: number,
+  dy: number
+): Promise<void> {
+  if (initialPositions.length === 0) return;
+  const posMap = new Map(initialPositions.map(p => [p.id, p]));
+  const now = Date.now();
+  const updatedBatch: ADHDPostItNote[] = [];
+
+  const nextNotes = this.notes().map(n => {
+    const start = posMap.get(n.id);
+    if (!start) return n;
+    const updated: ADHDPostItNote = {
+      ...n,
+      position: {
+        x: Math.round((start.x + dx) / 10) * 10,
+        y: Math.round((start.y + dy) / 10) * 10
+      },
+      updatedAt: now
+    };
+    updatedBatch.push(updated);
+    return updated;
+  });
+
+  if (updatedBatch.length > 0) {
+    this.notes.set(nextNotes);
+    await this.db.notes.bulkPut(updatedBatch);
+  }
+}
+
+async batchSetColor(color: PostItColor): Promise<void> {
+  const ids = new Set(this.selectedNoteIds());
+  if (ids.size === 0) return;
+  this.recordSnapshot();
+  const now = Date.now();
+  const changed: ADHDPostItNote[] = [];
+  const next = this.notes().map(n => {
+    if (!ids.has(n.id)) return n;
+    const u = { ...n, color, updatedAt: now };
+    changed.push(u);
+    return u;
+  });
+  await this.db.notes.bulkPut(changed);
+  this.notes.set(next);
+}
+
+async batchSetStatus(status: PostItStatus): Promise<void> {
+  const ids = new Set(this.selectedNoteIds());
+  if (ids.size === 0) return;
+  this.recordSnapshot();
+  const now = Date.now();
+  const changed: ADHDPostItNote[] = [];
+  const next = this.notes().map(n => {
+    if (!ids.has(n.id)) return n;
+    const u = { ...n, status, updatedAt: now };
+    changed.push(u);
+    return u;
+  });
+  await this.db.notes.bulkPut(changed);
+  this.notes.set(this.recalculateBlockedFlags(next, this.edges()));
+}
+
+async batchMoveToBoard(targetBoardKey: string, keepCopy = false): Promise<number> {
+  const ids = new Set(this.selectedNoteIds());
+  if (ids.size === 0 || !targetBoardKey || targetBoardKey === this.selectedDateKey()) return 0;
+
+  this.recordSnapshot();
+  const selected = this.notes().filter(n => ids.has(n.id));
+  const now = Date.now();
+
+  if (keepCopy) {
+    const copies = selected.map(n => ({
+      ...n,
+      id: `note-${now}-${Math.random().toString(36).substring(2, 7)}`,
+      zoneId: targetBoardKey,
+      lineageOriginId: n.lineageOriginId || n.id,
+      rolloverCount: (n.rolloverCount || 0) + 1,
+      clusterId: undefined,
+      createdAt: now,
+      updatedAt: now
+    }));
+    await this.db.notes.bulkPut(copies);
+    await this.refreshAvailableDates();
+    return copies.length;
+  } else {
+    const moved = selected.map(n => ({
+      ...n,
+      zoneId: targetBoardKey,
+      lineageOriginId: n.lineageOriginId || n.id,
+      rolloverCount: (n.rolloverCount || 0) + 1,
+      clusterId: undefined,
+      updatedAt: now
+    }));
+    await this.db.notes.bulkPut(moved);
+    const remaining = this.notes().filter(n => !ids.has(n.id));
+    this.notes.set(this.recalculateBlockedFlags(remaining, this.edges()));
+    this.clearSelection();
+    await this.refreshAvailableDates();
+    return moved.length;
+  }
+}
+
+async batchWrapInRegion(label = 'Groupe Sélection'): Promise<WhiteboardZone | null> {
+  const selected = this.selectedNotes();
+  if (selected.length === 0) return null;
+
+  const pad = 40;
+  const headerOffset = 36;
+  const minX = Math.min(...selected.map(n => n.position.x));
+  const minY = Math.min(...selected.map(n => n.position.y));
+  const maxX = Math.max(...selected.map(n => n.position.x + (n.size?.width || 210)));
+  const maxY = Math.max(...selected.map(n => n.position.y + (n.size?.height || 160)));
+
+  return this.addZone({
+    label,
+    colorCode: '#ff7700',
+    boardId: this.selectedDateKey(),
+    bounds: {
+      x: minX - pad,
+      y: minY - pad - headerOffset,
+      width: (maxX - minX) + pad * 2,
+      height: (maxY - minY) + pad * 2 + headerOffset
+    }
+  });
+}
+
+async batchAggregateSelected(): Promise<{ targetId: string; mergedCount: number } | null> {
+  const selected = this.selectedNotes();
+  if (selected.length < 2) return null;
+
+  this.recordSnapshot();
+  const sorted = [...selected].sort((a, b) => a.createdAt - b.createdAt);
+  const target = sorted[0];
+  let mergedState: ADHDPostItNote = { ...target };
+  const removeIds: string[] = [];
+
+  for (let i = 1; i < sorted.length; i++) {
+    const incoming = sorted[i];
+    const patch = this.similarity.mergeSimilarPair(mergedState, incoming);
+    mergedState = { ...mergedState, ...patch };
+    removeIds.push(incoming.id);
+  }
+
+  // Rewire incident edges from removed notes to target note
+  const removeSet = new Set(removeIds);
+  const updatedEdges: PostItEdge[] = [];
+  const edgesToDelete: string[] = [];
+  const edgeKeys = new Set<string>();
+
+  for (const e of this.edges()) {
+    const newSrc = removeSet.has(e.sourceId) ? target.id : e.sourceId;
+    const newTgt = removeSet.has(e.targetId) ? target.id : e.targetId;
+    if (newSrc === newTgt) {
+      edgesToDelete.push(e.id);
+      continue;
+    }
+    const key = `${newSrc}->${newTgt}:${e.type}`;
+    if (edgeKeys.has(key)) {
+      edgesToDelete.push(e.id);
+      continue;
+    }
+    edgeKeys.add(key);
+    updatedEdges.push(newSrc !== e.sourceId || newTgt !== e.targetId ? { ...e, sourceId: newSrc, targetId: newTgt } : e);
+  }
+
+  const now = Date.now();
+  await this.db.notes.put(mergedState);
+  await this.db.notes.bulkDelete(removeIds);
+  if (this.db.tombstones) {
+    await this.db.tombstones.bulkPut(removeIds.map(id => ({ id, deletedAt: now })));
+  }
+  if (edgesToDelete.length > 0) {
+    await this.db.edges.bulkDelete(edgesToDelete);
+  }
+  if (updatedEdges.length > 0) {
+    await this.db.edges.bulkPut(updatedEdges);
+  }
+
+  const remainingNotes = this.notes()
+    .filter(n => !removeSet.has(n.id))
+    .map(n => n.id === target.id ? mergedState : n);
+
+  this.edges.set(updatedEdges);
+  this.notes.set(this.recalculateBlockedFlags(remainingNotes, updatedEdges));
+  this.selectedNoteIds.set([target.id]);
+  return { targetId: target.id, mergedCount: removeIds.length };
+}
+
+async batchDeleteSelected(): Promise<number> {
+  const ids = [...this.selectedNoteIds()];
+  if (ids.length === 0) return 0;
+  this.recordSnapshot();
+  const idSet = new Set(ids);
+  const now = Date.now();
+
+  await this.db.notes.bulkDelete(ids);
+  if (this.db.tombstones) {
+    await this.db.tombstones.bulkPut(ids.map(id => ({ id, deletedAt: now })));
+  }
+  const incidentEdges = this.edges().filter(e => idSet.has(e.sourceId) || idSet.has(e.targetId));
+  if (incidentEdges.length > 0) {
+    await this.db.edges.bulkDelete(incidentEdges.map(e => e.id));
+    if (this.db.tombstones) {
+      await this.db.tombstones.bulkPut(incidentEdges.map(e => ({ id: e.id, deletedAt: now })));
+    }
+  }
+
+  const remainingEdges = this.edges().filter(e => !idSet.has(e.sourceId) && !idSet.has(e.targetId));
+  const remainingNotes = this.notes().filter(n => !idSet.has(n.id));
+  this.edges.set(remainingEdges);
+  this.notes.set(this.recalculateBlockedFlags(remainingNotes, remainingEdges));
+  this.clearSelection();
+  return ids.length;
+}
+
+/** Fetches complete cross-board workspace graph for Lineage KG and Personal Coach */
+async fetchAllWorkspaceGraph(): Promise<{
+  boards: BoardMeta[];
+  notes: ADHDPostItNote[];
+  edges: PostItEdge[];
+  zones: WhiteboardZone[];
+}> {
+  const boards = await this.loadPersistentBoards();
+  const notes = await this.db.notes.toArray();
+  const edges = await this.db.edges.toArray();
+  const zones = await this.db.zones.toArray();
+  return { boards, notes, edges, zones };
+}
+
+/** Reloads current board signals from Dexie after remote LWW sync */
+async reloadAfterSync(): Promise<void> {
+  await this.loadPersistentBoards();
+  await this.refreshAvailableDates();
+  await this.switchDate(this.selectedDateKey());
 }
 
 

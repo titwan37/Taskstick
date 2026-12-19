@@ -20,10 +20,21 @@ import { AiAgentService } from '../services/ai-agent.service';
       [class.is-thema]="isThema"
       [class.is-pivot]="isPivot"
       [class.is-dragging]="isDragging"
+      [class.is-selected]="isSelected"
       [style.width.px]="note.size?.width"
       [style.height.px]="note.size?.height"
       (contextmenu)="onContextMenu($event)"
-      (mousedown)="onMouseDown($event)">
+      (pointerdown)="onPointerDown($event)">
+      <!-- Multi-Select Checkmark Badge -->
+      <button
+        *ngIf="store.multiSelectMode() || isSelected"
+        type="button"
+        class="select-check-pill"
+        [class.checked]="isSelected"
+        (click)="onSelectClick($event)"
+        title="Sélectionner ce Post-it">
+        {{ isSelected ? '✓' : '' }}
+      </button>
       <!-- Left Connector Port (Target / Inflow) -->
       <div 
         class="connector-port left"
@@ -426,6 +437,34 @@ import { AiAgentService } from '../services/ai-agent.service';
     /* Clustered Magnet Halo */
     .post-it-card.is-clustered {
       box-shadow: 0 0 0 2px rgba(255, 119, 0, 0.6), 0 6px 16px rgba(0, 0, 0, 0.25);
+    }
+
+    /* Multi-Select Ring & Checkmark */
+    .post-it-card.is-selected {
+      box-shadow: 0 0 0 3px #0ea5e9, 0 0 18px rgba(14, 165, 233, 0.55), 0 6px 16px rgba(0, 0, 0, 0.25);
+    }
+    .select-check-pill {
+      position: absolute;
+      top: -10px;
+      left: -10px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid #0ea5e9;
+      background: #0f172a;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 30;
+      padding: 0;
+    }
+    .select-check-pill.checked {
+      background: #0ea5e9;
+      color: #09090b;
     }
 
     /* Header */
@@ -915,8 +954,9 @@ export class PostItNodeComponent {
     }
   }
   @Input() isLinkingSource = false;
+  @Input() isSelected = false;
 
-  @Output() dragStarted = new EventEmitter<{ noteId: string; clientX: number; clientY: number }>();
+  @Output() dragStarted = new EventEmitter<{ noteId: string; clientX: number; clientY: number; shiftKey?: boolean }>();
   @Output() resizeStarted = new EventEmitter<{ noteId: string; clientX: number; clientY: number }>();
   @Output() connectStarted = new EventEmitter<{ noteId: string; clientX: number; clientY: number }>();
   @Output() connectEnded = new EventEmitter<{ targetNoteId: string }>();
@@ -1062,8 +1102,13 @@ export class PostItNodeComponent {
     this.connectEnded.emit({ targetNoteId: this.note.id });
   }
 
-  onMouseDown(event: MouseEvent) {
-    // Only drag with left click and if not editing
+  onSelectClick(event: MouseEvent) {
+    event.stopPropagation();
+    this.store.toggleNoteSelection(this.note.id, true);
+  }
+
+  onPointerDown(event: PointerEvent) {
+    // Only drag with primary button/touch and if not editing
     if (event.button !== 0 || this.isEditingTitle || this.showColorMenu) return;
 
     const targetEl = event.target as HTMLElement;
@@ -1071,10 +1116,20 @@ export class PostItNodeComponent {
       return;
     }
 
+    if (event.shiftKey || this.store.multiSelectMode()) {
+      if (!this.isSelected) {
+        this.store.toggleNoteSelection(this.note.id, true);
+      } else if (event.shiftKey) {
+        this.store.toggleNoteSelection(this.note.id, true);
+        return;
+      }
+    }
+
     this.dragStarted.emit({
       noteId: this.note.id,
       clientX: event.clientX,
-      clientY: event.clientY
+      clientY: event.clientY,
+      shiftKey: event.shiftKey
     });
   }
 

@@ -14,4 +14,9 @@ bootstrapApplication(MainAppComponent, {
             baseUrl: 'assets/monaco/min/vs'
         })
     ]
+}).then(() => {
+    // Register offline-first Service Worker when supported in production/browser environments
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !window.location.hostname.includes('localhost') && !window.location.hostname.includes('127.0.0.1')) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
 }).catch(err => console.error(err));

@@ -16,6 +16,7 @@ describe('TaskstickStoreService - UC7 & UC8 Features', () => {
       notes: {
         put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
         bulkPut: jasmine.createSpy('bulkPut').and.returnValue(Promise.resolve()),
+        bulkDelete: jasmine.createSpy('bulkDelete').and.returnValue(Promise.resolve()),
         delete: jasmine.createSpy('delete').and.returnValue(Promise.resolve()),
         clear: jasmine.createSpy('clear').and.returnValue(Promise.resolve()),
         toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([])),
@@ -26,6 +27,7 @@ describe('TaskstickStoreService - UC7 & UC8 Features', () => {
       edges: {
         put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
         bulkPut: jasmine.createSpy('bulkPut').and.returnValue(Promise.resolve()),
+        bulkDelete: jasmine.createSpy('bulkDelete').and.returnValue(Promise.resolve()),
         delete: jasmine.createSpy('delete').and.returnValue(Promise.resolve()),
         clear: jasmine.createSpy('clear').and.returnValue(Promise.resolve()),
         toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
@@ -38,8 +40,34 @@ describe('TaskstickStoreService - UC7 & UC8 Features', () => {
       zones: {
         put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
         bulkPut: jasmine.createSpy('bulkPut').and.returnValue(Promise.resolve()),
+        bulkDelete: jasmine.createSpy('bulkDelete').and.returnValue(Promise.resolve()),
         delete: jasmine.createSpy('delete').and.returnValue(Promise.resolve()),
         clear: jasmine.createSpy('clear').and.returnValue(Promise.resolve()),
+        toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
+      },
+      journals: {
+        put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
+        toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
+      },
+      boards: {
+        put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
+        bulkPut: jasmine.createSpy('bulkPut').and.returnValue(Promise.resolve()),
+        toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
+      },
+      userKb: {
+        put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
+        bulkPut: jasmine.createSpy('bulkPut').and.returnValue(Promise.resolve()),
+        delete: jasmine.createSpy('delete').and.returnValue(Promise.resolve()),
+        clear: jasmine.createSpy('clear').and.returnValue(Promise.resolve()),
+        toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
+      },
+      voiceSessions: {
+        put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
+        toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
+      },
+      tombstones: {
+        put: jasmine.createSpy('put').and.returnValue(Promise.resolve()),
+        bulkPut: jasmine.createSpy('bulkPut').and.returnValue(Promise.resolve()),
         toArray: jasmine.createSpy('toArray').and.returnValue(Promise.resolve([]))
       }
     };
@@ -1171,6 +1199,74 @@ describe('TaskstickStoreService - UC7 & UC8 Features', () => {
       expect(longDims.height).toBeGreaterThan(160);
     });
   });
+
+  describe('Taskstick v3: Multi-Select, Carry-Over Lineage & Selective Merge', () => {
+    it('should select notes inside a world-space lasso rectangle and translate them rigidly', async () => {
+      const n1 = await store.addNote({ id: 'sel-1', title: 'Alpha', position: { x: 100, y: 100 } });
+      const n2 = await store.addNote({ id: 'sel-2', title: 'Beta', position: { x: 250, y: 140 } });
+      await store.addNote({ id: 'sel-3', title: 'Outside', position: { x: 900, y: 900 } });
+
+      const matched = store.selectNotesInWorldRect({ x: 80, y: 80, width: 420, height: 260 });
+      expect(matched).toContain(n1.id);
+      expect(matched).toContain(n2.id);
+      expect(matched.length).toBe(2);
+
+      await store.translateNotesBatch(
+        [
+          { id: n1.id, x: 100, y: 100 },
+          { id: n2.id, x: 250, y: 140 }
+        ],
+        50,
+        -20
+      );
+
+      const moved1 = store.notes().find(n => n.id === n1.id)!;
+      const moved2 = store.notes().find(n => n.id === n2.id)!;
+      expect(moved1.position).toEqual({ x: 150, y: 80 });
+      expect(moved2.position).toEqual({ x: 300, y: 120 });
+    });
+
+    it('should preserve lineageOriginId and increment rolloverCount during selective cross-board merge', async () => {
+      const snapshot = {
+        version: 1 as const,
+        app: 'Taskstick' as const,
+        exportedAt: Date.now(),
+        dateKey: '20261201',
+        notes: [
+          {
+            id: 'old-1',
+            title: 'Payer assurance voiture',
+            color: 'yellow' as const,
+            status: 'open' as const,
+            tags: ['admin'],
+            position: { x: 10, y: 10 },
+            zIndex: 1,
+            zoneId: '20261201',
+            cognitiveLoad: 'low' as const,
+            estimatedMinutes: 10,
+            isBlocked: false,
+            createdAt: 1000,
+            updatedAt: 1000
+          }
+        ],
+        edges: [],
+        clusters: [],
+        zones: []
+      };
+
+      const added = await store.mergeSelectiveNotes(snapshot, ['old-1']);
+      expect(added).toBe(1);
+      const imported = store.notes().find(n => n.title === 'Payer assurance voiture')!;
+      expect(imported.lineageOriginId).toBe('old-1');
+      expect(imported.rolloverCount).toBe(1);
+    });
+
+    it('should move selected notes to a persistent board', async () => {
+      const n = await store.addNote({ id: 'mv-1', title: 'Acheter ampoules', zoneId: '20261219' });
+      store.setSelectedNotes([n.id]);
+      const moved = await store.batchMoveToBoard('board-home', false);
+      expect(moved).toBe(1);
+      expect(store.notes().some(x => x.id === n.id)).toBeFalse();
+    });
+  });
 });
-
-

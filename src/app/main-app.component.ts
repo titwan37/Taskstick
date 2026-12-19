@@ -9,8 +9,11 @@ import { VisualizerComponent } from './visualizer/visualizer.component';
 import { IdeationWallComponent } from './ideation-wall/ideation-wall.component';
 import { WeeklyPlannerComponent } from './task-manager/weekly-planner.component';
 import { DashboardComponent } from './dashboard/dashboard.component';
+import { LineageKgViewComponent } from './lineage-kg/lineage-kg-view.component';
+import { CoachRoadAssistantComponent } from './coach-assistant/coach-road-assistant.component';
 import { StorageService } from './services/storage.service';
 import { TaskstickStoreService } from './services/taskstick-store.service';
+import { BoardSyncService } from './services/board-sync.service';
 import { StorageMigrationAdapter } from './services/storage-migration.adapter';
 import { HttpClient } from '@angular/common/http';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
@@ -27,7 +30,9 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
     DateSelectorComponent,
     IdeationWallComponent,
     WeeklyPlannerComponent,
-    DashboardComponent
+    DashboardComponent,
+    LineageKgViewComponent,
+    CoachRoadAssistantComponent
   ],
   template: `
     <header class="header">
@@ -39,34 +44,49 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
       <div class="logo-img" *ngIf="logoSvg" [innerHTML]="logoSvg"></div>
       <div class="brand">
         <span class="logo">Taskstick</span>
-        <span class="version">v2.1</span>
+        <span class="version">v3.0</span>
       </div>
 
-      <!-- Navigation Multi-Zones v2.1 -->
-      <div class="nav-group">
+      <!-- Navigation Multi-Zones v3.0 (Desktop) -->
+      <div class="nav-group desktop-nav">
         <button class="nav-tab" [class.active]="activeZone() === 'wall'" (click)="activeZone.set('wall')">
-          🎨 Mur à Idées
+          🎨 Mur
         </button>
         <button class="nav-tab" [class.active]="activeZone() === 'tasks'" (click)="activeZone.set('tasks')">
-          ✅ Tâches & Agenda
+          ✅ Agenda
+        </button>
+        <button class="nav-tab" [class.active]="activeZone() === 'lineage'" (click)="activeZone.set('lineage')">
+          🧬 Lineage KG
+        </button>
+        <button class="nav-tab" [class.active]="activeZone() === 'coach'" (click)="activeZone.set('coach')">
+          🎙️ Coach & Route
         </button>
         <button class="nav-tab" [class.active]="activeZone() === 'dashboard'" (click)="activeZone.set('dashboard')">
-          📊 Dashboard
+          📊 Focus
         </button>
         <button class="nav-tab" [class.active]="activeZone() === 'legacy_studio'" (click)="activeZone.set('legacy_studio')">
-          🧪 Studio Mermaid
+          🧪 Mermaid
         </button>
       </div>
 
-      <div class="right-group">
-        <button (click)="loadFromDrive()" class="header-btn"><span class="btn-icon">📤</span> Load</button>
-        <button (click)="saveToDatabase()" class="header-btn"><span class="btn-icon">💾</span> Save to DB</button>
+      <div class="right-group desktop-nav">
+        <button (click)="quickSync()" class="header-btn" [title]="'Sync Laptop ↔ Mobile (' + sync.syncEndpoint() + ')'">
+          {{ sync.syncStatus() === 'syncing' ? '⏳' : sync.syncStatus() === 'synced' ? '✓ Sync' : '🔄 Sync' }}
+        </button>
+        <button (click)="loadFromDrive()" class="header-btn"><span class="btn-icon">📥</span> Load</button>
+        <button (click)="saveToDatabase()" class="header-btn"><span class="btn-icon">💾</span> Save</button>
         <button (click)="exportToDrive()" class="header-btn"><span class="btn-icon">📤</span> Export</button>
       </div>
       <!-- The Separator -->
-      <div class="header-divider"></div>
-      <!-- The Separator -->
+      <div class="header-divider desktop-nav"></div>
+      <!-- Board Selector & Mobile Quick Actions -->
       <div class="right-group">
+        <button type="button" class="header-btn mobile-only-btn" (click)="quickSync()" title="Synchroniser">
+          {{ sync.syncStatus() === 'synced' ? '✓' : '🔄' }}
+        </button>
+        <button type="button" class="header-btn mobile-only-btn" (click)="activeZone.set('coach')" title="Mode Route">
+          🚗
+        </button>
         <app-date-selector (dateChange)="loadDate($event)"></app-date-selector>
       </div>
     </header>
@@ -80,6 +100,16 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
       <!-- ZONE 2: Tâches & Agenda (Weekly Planner) -->
       <div class="zone-view" *ngIf="activeZone() === 'tasks'">
         <app-weekly-planner [dark]="dark"></app-weekly-planner>
+      </div>
+
+      <!-- ZONE 2b: Topical Lineage & Knowledge Graph (RepoScroller pattern) -->
+      <div class="zone-view" *ngIf="activeZone() === 'lineage'">
+        <app-lineage-kg-view [dark]="dark"></app-lineage-kg-view>
+      </div>
+
+      <!-- ZONE 2c: Voice Diarization & Conversational Road Coach -->
+      <div class="zone-view" *ngIf="activeZone() === 'coach'">
+        <app-coach-road-assistant [dark]="dark"></app-coach-road-assistant>
       </div>
 
       <!-- ZONE 3: Dashboard & Focus -->
@@ -190,6 +220,25 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
         </as-split>
       </div>
     </main>
+
+    <!-- Fixed Mobile Bottom Navigation Bar (<= 900px) -->
+    <nav class="mobile-bottom-nav">
+      <button type="button" [class.active]="activeZone() === 'wall'" (click)="activeZone.set('wall')">
+        <span>🎨</span><small>Mur</small>
+      </button>
+      <button type="button" [class.active]="activeZone() === 'tasks'" (click)="activeZone.set('tasks')">
+        <span>✅</span><small>Agenda</small>
+      </button>
+      <button type="button" [class.active]="activeZone() === 'lineage'" (click)="activeZone.set('lineage')">
+        <span>🧬</span><small>Lineage</small>
+      </button>
+      <button type="button" [class.active]="activeZone() === 'coach'" (click)="activeZone.set('coach')">
+        <span>🎙️</span><small>Route</small>
+      </button>
+      <button type="button" [class.active]="activeZone() === 'dashboard'" (click)="activeZone.set('dashboard')">
+        <span>📊</span><small>Focus</small>
+      </button>
+    </nav>
   `,
   styles: [`
     :host { 
@@ -520,13 +569,54 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
       background: #ff7700;
       color: #000;
     }
+
+    /* Taskstick v3 Mobile Bottom Nav & Compact Header */
+    .mobile-only-btn { display: none; padding: 5px 9px; }
+    .mobile-bottom-nav { display: none; }
+    @media (max-width: 900px) {
+      .desktop-nav { display: none !important; }
+      .mobile-only-btn { display: inline-flex; align-items: center; }
+      .header { padding: 6px 10px; min-height: 48px; gap: 6px; }
+      .logo { font-size: 1rem; }
+      .version { display: none; }
+      .header-btn-toggle { padding: 5px 8px; font-size: 11px; }
+      .layout { padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px)); }
+      .mobile-bottom-nav {
+        display: flex;
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: calc(56px + env(safe-area-inset-bottom, 0px));
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        background: var(--header-bg, #121212);
+        border-top: 1px solid var(--border-color, #222);
+        z-index: 900;
+      }
+      .mobile-bottom-nav button {
+        flex: 1;
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        font-size: 16px;
+        cursor: pointer;
+      }
+      .mobile-bottom-nav button small { font-size: 10px; font-weight: 700; }
+      .mobile-bottom-nav button.active { color: #ff7700; }
+    }
   `]
 })
 
 export class MainAppComponent implements OnInit {
   store = inject(TaskstickStoreService);
+  sync = inject(BoardSyncService);
   migrationAdapter = inject(StorageMigrationAdapter);
-  activeZone = signal<'wall' | 'tasks' | 'dashboard' | 'legacy_studio'>('wall');
+  get activeZone() { return this.store.activeWorkspaceZone; }
 
   diagram = '';
   dark = true;
@@ -621,8 +711,12 @@ export class MainAppComponent implements OnInit {
   }
 
   loadDate(dateKey: string) {
-    this.diagram = this.storage.load(dateKey) || '';
+    this.diagram = /^\d{8}$/.test(dateKey) ? (this.storage.load(dateKey) || '') : '';
     this.store.switchDate(dateKey);
+  }
+
+  async quickSync() {
+    await this.sync.syncNow();
   }
 
   exportToDrive() {

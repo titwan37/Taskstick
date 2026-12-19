@@ -81,7 +81,15 @@
         <button class="tool-btn" (click)="resetView()" title="Réinitialiser le zoom">
         🔍 Reset Zoom
         </button>
-        <button class="tool-btn" (click)="openBoardManager()" title="Vider, recharger un jour précédent ou fusionner deux tableaux">
+        <button 
+            type="button" 
+            class="tool-btn" 
+            [class.highlight-btn]="store.multiSelectMode()"
+            (click)="toggleMultiSelectMode()" 
+            title="Mode multi-sélection / Lasso (ou Shift+Glisser)">
+            ☑️ {{ store.multiSelectMode() ? 'Lasso Actif' : 'Sélection' }}
+        </button>
+        <button class="tool-btn" (click)="openBoardManager()" title="Vider, recharger, fusionner ou synchroniser les tableaux">
         🗂️ Tableaux
         </button>
         <span class="wall-stats-badge">
@@ -106,6 +114,14 @@
         (click)="store.redo()" 
         title="Rétablir (Ctrl+Y)">
         ↪️
+        </button>
+        <button 
+        type="button" 
+        class="tool-btn" 
+        [class.highlight-btn]="store.multiSelectMode()"
+        (click)="toggleMultiSelectMode()" 
+        title="Multi-sélection / Lasso">
+        ☑️
         </button>
         <button 
         type="button" 
@@ -145,9 +161,28 @@
     </div>
     </div>
 
+    <!-- Morning Continuity Carry-Over Banner (Taskstick v3) -->
+    <div class="continuity-banner" *ngIf="store.pendingCarryOver() as co">
+      <span>🌅 <strong>{{ co.openCount }}</strong> tâche(s) non terminée(s) du {{ formatDateLabel(co.sourceBoardKey) }}</span>
+      <div class="co-actions">
+        <button type="button" class="co-btn primary" (click)="onCarryOverFromBanner()">⚡ Rapatrier</button>
+        <button type="button" class="co-btn" (click)="openBoardManager()">🔀 Choisir</button>
+        <button type="button" class="co-btn" (click)="store.dismissCarryOver()" title="Commencer page blanche">✕</button>
+      </div>
+    </div>
+
     <!-- Infinite Zoomable Magnetic Canvas -->
-    <div #canvasContainer class="canvas-viewport" (dblclick)="onCanvasDblClick($event)">
+    <div #canvasContainer class="canvas-viewport" (pointerdown)="onCanvasPointerDown($event)" (dblclick)="onCanvasDblClick($event)">
     <div #canvasWorld class="canvas-world">
+        <!-- Lasso Marquee Selection Box -->
+        <div
+          *ngIf="lassoRect"
+          class="lasso-marquee-rect"
+          [style.left.px]="lassoRect.x"
+          [style.top.px]="lassoRect.y"
+          [style.width.px]="lassoRect.width"
+          [style.height.px]="lassoRect.height">
+        </div>
         <!-- Dashed Grouping Regions / Zones (UC4) -->
         <div 
         *ngFor="let zone of store.zones()"
@@ -209,6 +244,7 @@
         <app-post-it-node 
         *ngFor="let note of store.filteredNotes(); trackBy: trackByNoteId"
         [note]="note"
+        [isSelected]="isNoteSelected(note.id)"
         [autoFocusEdit]="newlyCreatedNoteIdForEdit() === note.id"
         [isLinkingSource]="drawingSourceNoteId === note.id"
         [style.left.px]="note.position.x"
@@ -326,77 +362,27 @@
     </button>
     </div>
 
-    <!-- 4. Touch-First Bottom Sheet / Modal for Board Operations -->
-    <div class="board-sheet-backdrop" *ngIf="boardManagerOpen" (click)="boardManagerOpen = false">
-    <div class="board-sheet-modal" (click)="$event.stopPropagation()">
-        <div class="sheet-pill-handle"></div>
-
-        <div class="board-sheet-header">
-        <div>
-            <div class="board-sheet-title">🗂️ Gestion des Tableaux</div>
-            <div class="board-sheet-subtitle">
-            Tableau actif : <strong>{{ formatDateLabel(store.selectedDateKey()) }}</strong> ({{ store.notes().length }} Post-it)
-            </div>
-        </div>
-        <button class="sheet-close-btn" (click)="boardManagerOpen = false">✕</button>
-        </div>
-
-        <!-- SECTION 1: CLEAR TODAY'S BOARD -->
-        <div class="board-op-card">
-        <div class="op-card-title">🧹 1. Nettoyer le tableau du jour</div>
-        <div class="op-btn-row">
-            <button class="touch-op-btn warn" (click)="onClearBoard(true)">
-            ✓ Retirer les tâches terminées
-            </button>
-            <button class="touch-op-btn danger" (click)="onClearBoard(false)">
-            🗑️ Tout vider (Page blanche)
-            </button>
-        </div>
-        </div>
-
-        <!-- SOURCE DATE PICKER FOR RELOAD & MERGE -->
-        <div class="board-op-card" *ngIf="previousDates.length > 0">
-        <div class="op-card-title">📅 Choisir un tableau précédent ({{ previousDates.length }} dispo)</div>
-        <select class="touch-date-select" [(ngModel)]="selectedSourceDateForAction">
-            <option *ngFor="let d of previousDates" [value]="d">
-            📆 Tableau du {{ formatDateLabel(d) }}
-            </option>
-        </select>
-
-        <!-- SECTION 2: RELOAD PREVIOUS BOARD -->
-        <div class="op-card-subtitle">⏪ 2. Recharger ce tableau</div>
-        <div class="op-btn-row">
-            <button class="touch-op-btn" (click)="onReloadDateBoard('switch')">
-            👁️ Ouvrir ce jour
-            </button>
-            <button class="touch-op-btn primary" (click)="onReloadDateBoard('carry_over_open')">
-            ⚡ Rapatrier les tâches non finies
-            </button>
-        </div>
-
-        <!-- SECTION 3: MERGE TWO BOARDS TOGETHER -->
-        <div class="op-card-subtitle">🔀 3. Fusionner avec le tableau actuel</div>
-        <div class="merge-toggles">
-            <label class="touch-checkbox">
-            <input type="checkbox" [(ngModel)]="mergeOnlyOpenTasks" />
-            <span>Ignorer les tâches déjà terminées</span>
-            </label>
-            <label class="touch-checkbox">
-            <input type="checkbox" [(ngModel)]="mergeAutoAlign" />
-            <span>Réaligner en Arbre Cognitif après fusion</span>
-            </label>
-        </div>
-
-        <div class="op-btn-row">
-            <button class="touch-op-btn accent" (click)="onMergeDateBoard()">
-            ➕ Fusionner ce jour dans le mur actif
-            </button>
-            <button class="touch-op-btn" (click)="triggerMergeFromFile()">
-            📂 Fusionner un fichier .JSON
-            </button>
-        </div>
-        </div>
+    <!-- Floating Multi-Select Batch Action Dock -->
+    <div class="batch-action-dock" *ngIf="store.selectedNoteIds().length > 0">
+      <span class="batch-count">{{ store.selectedNoteIds().length }} sel.</span>
+      <button type="button" class="batch-btn" (click)="store.batchSetStatus('done_check')" title="Marquer validé">✓</button>
+      <button type="button" class="batch-btn" (click)="store.batchSetStatus('open')" title="Rouvrir">⭕</button>
+      <button type="button" class="batch-btn" (click)="onBatchWrapRegion()" title="Regrouper dans une région">📐</button>
+      <button type="button" class="batch-btn" *ngIf="store.selectedNoteIds().length >= 2" (click)="onBatchAggregate()" title="Agréger en 1 seul Post-it">🔗</button>
+      <select class="batch-select" [(ngModel)]="batchMoveTargetBoard" title="Tableau cible">
+        <option *ngFor="let b of store.persistentBoards()" [value]="b.id">{{ b.icon }} {{ b.title }}</option>
+        <option *ngFor="let d of previousDates" [value]="d">📆 {{ formatDateLabel(d) }}</option>
+      </select>
+      <button type="button" class="batch-btn primary" (click)="onBatchMoveToBoard(false)" title="Déplacer vers tableau">➡️</button>
+      <button type="button" class="batch-btn danger" (click)="onBatchDelete()" title="Supprimer sélection">🗑️</button>
+      <button type="button" class="batch-btn" (click)="store.clearSelection()" title="Fermer">✕</button>
     </div>
-    </div>
+
+    <!-- Taskstick v3 Board Fusion, Similarity & Sync Studio Modal -->
+    <app-board-fusion-modal
+      *ngIf="boardManagerOpen"
+      (close)="boardManagerOpen = false"
+      (toast)="showToast($event)">
+    </app-board-fusion-modal>
     <!-- end of -->
 </div>

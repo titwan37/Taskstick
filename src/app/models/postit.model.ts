@@ -68,6 +68,8 @@ export interface WhiteboardZone {
   id: string;
   label: string;
   colorCode: string;
+  /** Optional owning board key ('YYYYMMDD' or 'board-*') for board-scoped regions */
+  boardId?: string;
   bounds: {
     x: number;
     y: number;

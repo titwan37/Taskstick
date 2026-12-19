@@ -156,6 +156,15 @@ export interface CascadingGroup {
                   <div class="card-bottom">
                     <span class="est-duration">⏱️ {{ item.task.estimatedMinutes }}m</span>
                     <div class="card-actions">
+                      <select
+                        *ngIf="item.isNextAction || item.isScheduled"
+                        class="quick-day-select"
+                        [value]="item.task.scheduledSlot?.dayOfWeek || ''"
+                        (change)="onQuickDaySelect(item.task, $event)"
+                        title="Planifier sur un jour">
+                        <option value="">📅 Jour…</option>
+                        <option *ngFor="let d of weekDays" [value]="d.dayOfWeek">{{ d.label }}</option>
+                      </select>
                       <button 
                         *ngIf="item.isScheduled" 
                         class="card-unschedule-btn"
@@ -202,6 +211,14 @@ export interface CascadingGroup {
 
               <div class="card-bottom">
                 <span class="est-duration">⏱️ {{ task.estimatedMinutes }}m</span>
+                <select
+                  class="quick-day-select"
+                  [value]="task.scheduledSlot?.dayOfWeek || ''"
+                  (change)="onQuickDaySelect(task, $event)"
+                  title="Planifier sur un jour">
+                  <option value="">📅 Jour…</option>
+                  <option *ngFor="let d of weekDays" [value]="d.dayOfWeek">{{ d.label }}</option>
+                </select>
                 <button class="focus-launch-btn" (click)="openFocus(task)" title="Lancer en Hyperfocus">
                   🎯 Focus
                 </button>
@@ -878,6 +895,8 @@ export interface CascadingGroup {
       border: 1px dashed #262626;
       border-radius: 6px;
     }
+    .quick-day-select { padding:2px 4px; border-radius:5px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-size:11px; max-width:96px; }
+    @media (max-width: 860px) { .quick-day-select { font-size:16px; max-width:118px; } }
 
     /* RESPONSIVE & MOBILE FLEX LAYOUT */
     .mobile-only {
@@ -1156,11 +1175,20 @@ export class WeeklyPlannerComponent {
   async onDropToDay(dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6 | 7, event: DragEvent) {
     event.preventDefault();
     if (!this.draggedTask) return;
+    await this.scheduleTaskToDay(this.draggedTask, dayOfWeek);
+    this.draggedTask = null;
+  }
 
-    const task = this.draggedTask;
+  async onQuickDaySelect(task: ADHDPostItNote, event: Event) {
+    const val = Number((event.target as HTMLSelectElement).value);
+    if (val >= 1 && val <= 7) {
+      await this.scheduleTaskToDay(task, val as 1 | 2 | 3 | 4 | 5 | 6 | 7);
+    }
+  }
+
+  async scheduleTaskToDay(task: ADHDPostItNote, dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6 | 7): Promise<void> {
     // Strict Guard: Neither Themes nor Pivots can be assigned a scheduledSlot
     if (this.store.isThemaNote(task) || this.store.isPivotNote(task)) {
-      this.draggedTask = null;
       return;
     }
 
@@ -1190,7 +1218,6 @@ export class WeeklyPlannerComponent {
         const culpritDayLabel = this.getDayLabel(culprit?.note.scheduledSlot?.dayOfWeek as any || minAllowedDay as any);
         this.temporalAlert = `⚠️ Impossible de planifier « ${task.title} » avant « ${culprit?.note.title} » prévu le ${culpritDayLabel}.`;
         setTimeout(() => { this.temporalAlert = null; }, 5000);
-        this.draggedTask = null;
         return;
       }
     }
@@ -1212,8 +1239,6 @@ export class WeeklyPlannerComponent {
         durationMinutes: task.estimatedMinutes || 25
       }
     });
-
-    this.draggedTask = null;
   }
 
   private getUpstreamScheduledNotes(nodeId: string, noteMap: Map<string, ADHDPostItNote>): Array<{ note: ADHDPostItNote; dayOfWeek: number }> {

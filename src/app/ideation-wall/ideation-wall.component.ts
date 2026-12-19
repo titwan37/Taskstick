@@ -6,6 +6,7 @@ import { TaskstickStoreService } from '../services/taskstick-store.service';
 import { PostItNodeComponent } from './post-it-node.component';
 import { SvgConnectionLayerComponent } from './svg-connection-layer.component';
 import { PostItContextMenuComponent } from './post-it-context-menu.component';
+import { BoardFusionModalComponent } from './board-fusion-modal.component';
 import { ADHDPostItNote, PostItColor, PostItNature, RelationType, WhiteboardZone } from '../models/taskstick-graph.model';
 import { SpeechRecognitionService } from '../services/speech-recognition.service';
 import { AiAgentService, AutoTriageResult, GhostNodePrediction } from '../services/ai-agent.service';
@@ -13,7 +14,7 @@ import { AiAgentService, AutoTriageResult, GhostNodePrediction } from '../servic
 @Component({
   selector: 'app-ideation-wall',
   standalone: true,
-  imports: [CommonModule, FormsModule, PostItNodeComponent, SvgConnectionLayerComponent, PostItContextMenuComponent],
+  imports: [CommonModule, FormsModule, PostItNodeComponent, SvgConnectionLayerComponent, PostItContextMenuComponent, BoardFusionModalComponent],
   templateUrl: './ideation-wall-template.html',
   styleUrl: './ideation-wall.css'
 })
@@ -93,6 +94,13 @@ export class IdeationWallComponent implements OnInit, OnDestroy {
   // Post-it resizing state
   private activeResizeNoteId: string | null = null;
   private dragStartNoteSize = { width: 190, height: 160 };
+
+  // Multi-select lasso & rigid batch drag state
+  private isDrawingLasso = false;
+  private lassoStartWorld = { x: 0, y: 0 };
+  lassoRect: { x: number; y: number; width: number; height: number } | null = null;
+  private multiDragInitialPositions: Array<{ id: string; x: number; y: number }> = [];
+  batchMoveTargetBoard = 'board-home';
 
   // Region interaction state (UC4)
   editingRegionId: string | null = null;
@@ -214,9 +222,9 @@ export class IdeationWallComponent implements OnInit, OnDestroy {
       zoomDoubleClickSpeed: 1, // Disable default zoom on dblclick to allow adding note
       filterKey: () => true,
       beforeMouseDown: (e) => {
-        // Don't pan if clicking directly on a post-it note or dashed region
+        // Don't pan if clicking directly on a post-it note, dashed region, or drawing lasso
         const target = e.target as HTMLElement;
-        if (target.closest('app-post-it-node') || target.closest('.dashed-region-box')) {
+        if (target.closest('app-post-it-node') || target.closest('.dashed-region-box') || e.shiftKey || this.store.multiSelectMode()) {
           return true; // Cancel panzoom drag
         }
         return false;
@@ -481,13 +489,73 @@ formatDateLabel(key: string): string {
   return key;
 }
 
-private showToast(msg: string) {
+  showToast(msg: string) {
   this.toastBannerMessage.set(msg);
   setTimeout(() => {
     if (this.toastBannerMessage() === msg) {
       this.toastBannerMessage.set(null);
     }
   }, 5000);
+}
+
+toggleMultiSelectMode() {
+  const next = !this.store.multiSelectMode();
+  this.store.multiSelectMode.set(next);
+  if (!next) {
+    this.store.clearSelection();
+  }
+}
+
+isNoteSelected(id: string): boolean {
+  return this.store.selectedNoteIds().includes(id);
+}
+
+async onCarryOverFromBanner() {
+  const count = await this.store.carryOverFromPrevious();
+  this.showToast(`⚡ ${count} tâche(s) non terminée(s) rapatriée(s) avec filiation conservée !`);
+}
+
+onCanvasPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement;
+  if (target.closest('app-post-it-node') || target.closest('.dashed-region-box') || target.closest('.wall-toolbar') || target.closest('.batch-action-dock') || target.closest('.continuity-banner')) {
+    return;
+  }
+
+  if (event.shiftKey || this.store.multiSelectMode()) {
+    event.stopPropagation();
+    const transform = this.pz ? this.pz.getTransform() : { x: 0, y: 0, scale: 1 };
+    const rect = this.canvasContainer.nativeElement.getBoundingClientRect();
+    const wx = (event.clientX - rect.left - transform.x) / transform.scale;
+    const wy = (event.clientY - rect.top - transform.y) / transform.scale;
+    this.isDrawingLasso = true;
+    this.lassoStartWorld = { x: wx, y: wy };
+    this.lassoRect = { x: wx, y: wy, width: 0, height: 0 };
+  }
+}
+
+async onBatchMoveToBoard(keepCopy = false) {
+  const count = await this.store.batchMoveToBoard(this.batchMoveTargetBoard, keepCopy);
+  const label = this.store.persistentBoards().find(b => b.id === this.batchMoveTargetBoard)?.title || this.batchMoveTargetBoard;
+  if (count > 0) {
+    this.showToast(keepCopy ? `📋 ${count} note(s) copiée(s) vers ${label}` : `➡️ ${count} note(s) déplacée(s) vers ${label}`);
+  }
+}
+
+async onBatchWrapRegion() {
+  const zone = await this.store.batchWrapInRegion(`Groupe (${this.store.selectedNoteIds().length})`);
+  if (zone) this.showToast(`📐 Région créée autour de la sélection.`);
+}
+
+async onBatchAggregate() {
+  const res = await this.store.batchAggregateSelected();
+  if (res) {
+    this.showToast(`🔗 ${res.mergedCount + 1} notes agrégées en 1 seul Post-it.`);
+  }
+}
+
+async onBatchDelete() {
+  const count = await this.store.batchDeleteSelected();
+  if (count > 0) this.showToast(`🗑️ ${count} note(s) supprimée(s). (↩️ pour annuler)`);
 }
 
 /** 1. Clear whole board or completed only */
@@ -563,7 +631,7 @@ triggerMergeFromFile() {
     });
   }
 
-  onNoteDragStarted(event: { noteId: string; clientX: number; clientY: number }) {
+  onNoteDragStarted(event: { noteId: string; clientX: number; clientY: number; shiftKey?: boolean }) {
     const targetNote = this.store.notes().find(n => n.id === event.noteId);
     if (!targetNote) return;
 
@@ -573,6 +641,16 @@ triggerMergeFromFile() {
     this.dragStartMouseY = event.clientY;
     this.dragStartNoteX = targetNote.position.x;
     this.dragStartNoteY = targetNote.position.y;
+
+    // If dragged note is part of a multi-selection, capture all selected start positions for rigid 1:1 move
+    const selectedIds = this.store.selectedNoteIds();
+    if (selectedIds.length > 1 && selectedIds.includes(event.noteId)) {
+      this.multiDragInitialPositions = this.store.notes()
+        .filter(n => selectedIds.includes(n.id))
+        .map(n => ({ id: n.id, x: n.position.x, y: n.position.y }));
+    } else {
+      this.multiDragInitialPositions = [];
+    }
   }
 
   onNoteResizeStarted(event: { noteId: string; clientX: number; clientY: number }) {
@@ -750,8 +828,22 @@ triggerMergeFromFile() {
     }
   }
 
-  @HostListener('window:mousemove', ['$event'])
-  onWindowMouseMove(event: MouseEvent) {
+  @HostListener('window:pointermove', ['$event'])
+  onWindowPointerMove(event: PointerEvent) {
+    if (this.isDrawingLasso && this.lassoRect) {
+      const transform = this.pz ? this.pz.getTransform() : { x: 0, y: 0, scale: 1 };
+      const rect = this.canvasContainer.nativeElement.getBoundingClientRect();
+      const wx = (event.clientX - rect.left - transform.x) / transform.scale;
+      const wy = (event.clientY - rect.top - transform.y) / transform.scale;
+      this.lassoRect = {
+        x: Math.min(this.lassoStartWorld.x, wx),
+        y: Math.min(this.lassoStartWorld.y, wy),
+        width: Math.abs(wx - this.lassoStartWorld.x),
+        height: Math.abs(wy - this.lassoStartWorld.y)
+      };
+      return;
+    }
+
     if (this.drawingSourceNoteId) {
       const transform = this.pz ? this.pz.getTransform() : { x: 0, y: 0, scale: 1 };
       const rect = this.canvasContainer.nativeElement.getBoundingClientRect();
@@ -844,11 +936,25 @@ triggerMergeFromFile() {
     const snappedX = Math.round(rawX / 10) * 10;
     const snappedY = Math.round(rawY / 10) * 10;
 
+    if (this.multiDragInitialPositions.length > 1) {
+      this.store.translateNotesBatch(this.multiDragInitialPositions, deltaX, deltaY);
+      return;
+    }
+
     this.store.moveNoteWithCluster(this.activeDragNoteId, snappedX, snappedY);
   }
 
-  @HostListener('window:mouseup', ['$event'])
-  async onWindowMouseUp(event: MouseEvent) {
+  @HostListener('window:pointerup', ['$event'])
+  async onWindowPointerUp(event: PointerEvent) {
+    if (this.isDrawingLasso && this.lassoRect) {
+      const found = this.store.selectNotesInWorldRect(this.lassoRect);
+      this.isDrawingLasso = false;
+      this.lassoRect = null;
+      if (found.length > 0) {
+        this.showToast(`☑️ ${found.length} Post-it sélectionné(s).`);
+      }
+      return;
+    }
     if (this.activeDragRegion) {
       this.activeDragRegion = null;
       this.isResizingRegion = false;
@@ -894,10 +1000,14 @@ triggerMergeFromFile() {
     if (!this.activeDragNoteId) return;
 
     const movedNoteId = this.activeDragNoteId;
+    const wasMultiDrag = this.multiDragInitialPositions.length > 1;
     this.activeDragNoteId = null;
+    this.multiDragInitialPositions = [];
 
-    // Test magnetic proximity sticking
-    await this.store.evaluateSticking(movedNoteId, 30);
+    // Skip magnetic sticking during multi-note batch drag
+    if (!wasMultiDrag) {
+      await this.store.evaluateSticking(movedNoteId, 30);
+    }
   }
 
   trackByNoteId(index: number, note: ADHDPostItNote): string {

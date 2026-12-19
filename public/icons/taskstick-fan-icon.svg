@@ -1,66 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
   <defs>
-    <!-- Background Squircle Gradient -->
-    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="ts-bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0F172A" />
       <stop offset="100%" stop-color="#1E1B4B" />
     </linearGradient>
-
-    <!-- Post-it Drop Shadow -->
-    <filter id="note-shadow" x="-20%" y="-20%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.45" />
+    <filter id="ts-shadow" x="-20%" y="-20%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#020617" flood-opacity="0.5" />
     </filter>
-
-    <!-- Task Badge Glow -->
-    <filter id="badge-glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#10B981" flood-opacity="0.5" />
+    <filter id="ts-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#10B981" flood-opacity="0.55" />
     </filter>
   </defs>
-
-  <!-- Squircle App Container -->
-  <!-- <rect x="24" y="24" width="464" height="464" rx="96" fill="url(#bg-grad)" stroke="#334155" stroke-width="4" />
-  <rect x="30" y="30" width="452" height="452" rx="90" fill="none" stroke="#6366F1" stroke-width="2" stroke-opacity="0.25" /> -->
-
-  <!-- ==================== "FAN" + "STICK" + "TASK" ==================== -->
-  <g transform="translate(256, 276)">
-    
-    <!-- 1. LEFT NOTE: "FAN" Cascade (Sky Cyan #38BDF8 at -20 deg) -->
-    <g transform="rotate(-20) translate(-100, -100)" filter="url(#note-shadow)">
-      <rect x="0" y="0" width="200" height="200" rx="18" fill="#38BDF8" />
-      <rect x="0" y="0" width="200" height="26" rx="6" fill="#7DD3FC" fill-opacity="0.75" />
-      <!-- Subtask lines -->
-      <rect x="24" y="55" width="152" height="7" rx="3.5" fill="#0369A1" fill-opacity="0.3" />
-      <rect x="24" y="80" width="110" height="7" rx="3.5" fill="#0369A1" fill-opacity="0.3" />
-      <rect x="24" y="105" width="130" height="7" rx="3.5" fill="#0369A1" fill-opacity="0.3" />
+  <rect x="12" y="12" width="488" height="488" rx="110" fill="url(#ts-bg)" stroke="#475569" stroke-width="5" />
+  <rect x="21" y="21" width="470" height="470" rx="101" fill="none" stroke="#FF7700" stroke-width="2" stroke-opacity="0.38" />
+  <!-- DAG / Lineage Connector Arc -->
+  <path d="M 114 142 Q 256 76 398 142" fill="none" stroke="#FF7700" stroke-width="6" stroke-linecap="round" />
+  <circle cx="114" cy="142" r="8" fill="#FFFFFF" stroke="#FF7700" stroke-width="4" />
+  <circle cx="398" cy="142" r="8" fill="#FFFFFF" stroke="#FF7700" stroke-width="4" />
+  <!-- Fanned Notes -->
+  <g transform="translate(256, 274)">
+    <g transform="translate(-72, -8) rotate(-19) translate(-96, -96)" filter="url(#ts-shadow)">
+      <rect x="0" y="0" width="192" height="192" rx="19" fill="#38BDF8" />
+      <path d="M 19,0 L 173,0 A 19,19 0 0 1 192,19 L 192,27 L 0,27 L 0,19 A 19,19 0 0 1 19,0 Z" fill="#7DD3FC" fill-opacity="0.82" />
+      <rect x="26" y="54" width="130" height="8" rx="4" fill="#0369A1" fill-opacity="0.34" />
+      <rect x="26" y="79" width="96" height="8" rx="4" fill="#0369A1" fill-opacity="0.34" />
+      <rect x="26" y="104" width="112" height="8" rx="4" fill="#0369A1" fill-opacity="0.34" />
     </g>
-
-    <!-- 2. RIGHT NOTE: "FAN" Cascade (Coral Rose #FB7185 at +20 deg) -->
-    <g transform="rotate(20) translate(-100, -100)" filter="url(#note-shadow)">
-      <rect x="0" y="0" width="200" height="200" rx="18" fill="#FB7185" />
-      <rect x="0" y="0" width="200" height="26" rx="6" fill="#FDA4AF" fill-opacity="0.75" />
-      <!-- Subtask lines -->
-      <rect x="24" y="55" width="152" height="7" rx="3.5" fill="#9F1239" fill-opacity="0.3" />
-      <rect x="24" y="80" width="120" height="7" rx="3.5" fill="#9F1239" fill-opacity="0.3" />
-      <rect x="24" y="105" width="90" height="7" rx="3.5" fill="#9F1239" fill-opacity="0.3" />
+    <g transform="translate(72, -8) rotate(19) translate(-96, -96)" filter="url(#ts-shadow)">
+      <rect x="0" y="0" width="192" height="192" rx="19" fill="#FB7185" />
+      <path d="M 19,0 L 173,0 A 19,19 0 0 1 192,19 L 192,27 L 0,27 L 0,19 A 19,19 0 0 1 19,0 Z" fill="#FDA4AF" fill-opacity="0.82" />
+      <rect x="26" y="54" width="130" height="8" rx="4" fill="#9F1239" fill-opacity="0.34" />
+      <rect x="26" y="79" width="96" height="8" rx="4" fill="#9F1239" fill-opacity="0.34" />
+      <rect x="26" y="104" width="112" height="8" rx="4" fill="#9F1239" fill-opacity="0.34" />
     </g>
-
-    <!-- 3. CENTER NOTE: "STICK" Tactile Paper (Golden Amber #FBBF24) -->
-    <g transform="translate(-105, -88)" filter="url(#note-shadow)">
-      <!-- Main note body with bottom-right dog-ear fold -->
-      <path d="M 18,0 L 192,0 A 18,18 0 0 1 210,18 L 210,165 L 165,210 L 18,210 A 18,18 0 0 1 0,192 L 0,18 A 18,18 0 0 1 18,0 Z" fill="#FBBF24" />
-      <!-- Top adhesive strip ("Stick") -->
-      <path d="M 0,18 A 18,18 0 0 1 18,0 L 192,0 A 18,18 0 0 1 210,18 L 210,26 L 0,26 Z" fill="#FDE68A" fill-opacity="0.85" />
-      
-      <!-- Dog-ear fold flap -->
-      <path d="M 165,210 L 165,175 A 10,10 0 0 1 175,165 L 210,165 Z" fill="#D97706" />
-      <path d="M 165,210 L 210,165 L 165,165 Z" fill="#FEF3C7" fill-opacity="0.9" />
-
-      <!-- 4. "TASK": Completion Badge (Emerald Green + Bold Checkmark) -->
-      <g transform="translate(105, 115)" filter="url(#badge-glow)">
-        <circle cx="0" cy="0" r="38" fill="#10B981" stroke="#FFFFFF" stroke-width="4.5" />
-        <path d="M -16,0 L -4,13 L 17,-12" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
-      </g>
+    <g transform="translate(-108, -106)" filter="url(#ts-shadow)">
+      <path d="M 21,0 L 195,0 A 21,21 0 0 1 216,21 L 216,170 L 170,216 L 21,216 A 21,21 0 0 1 0,195 L 0,21 A 21,21 0 0 1 21,0 Z" fill="#FBBF24" />
+      <path d="M 21,0 L 195,0 A 21,21 0 0 1 216,21 L 216,30 L 0,30 L 0,21 A 21,21 0 0 1 21,0 Z" fill="#FDE68A" fill-opacity="0.9" />
+      <path d="M 170,216 L 170,178 A 8,8 0 0 1 178,170 L 216,170 Z" fill="#B45309" fill-opacity="0.68" />
+      <path d="M 170,216 L 216,170 L 170,170 Z" fill="#FEF3C7" fill-opacity="0.95" />
     </g>
-
+    <!-- Emerald Completion Badge -->
+    <g transform="translate(0, 22)" filter="url(#ts-glow)">
+      <circle cx="0" cy="0" r="48" fill="#10B981" stroke="#FFFFFF" stroke-width="7" />
+      <path d="M -21,1 L -5,18 L 23,-15" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
   </g>
 </svg>
