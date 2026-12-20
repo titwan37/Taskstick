@@ -112,6 +112,13 @@ import { AiAgentService } from '../services/ai-agent.service';
           🔒 Bloqué
         </span>
 
+        <span
+          class="cluster-badge"
+          *ngIf="(note.evolutionLog && note.evolutionLog.length > 1) || (note.rolloverCount && note.rolloverCount > 0)"
+          [title]="getEvolutionTooltip()">
+          ↻ {{ note.evolutionLog && note.evolutionLog.length > 1 ? note.evolutionLog.length + 'j' : note.rolloverCount + 'x' }}
+        </span>
+
         <div class="actions-right">
           <!-- Context Menu Trigger Button (⋯) -->
           <button 
@@ -1001,6 +1008,15 @@ export class PostItNodeComponent {
     if (this.isThema) return '🏛️ Thème';
     if (this.isPivot) return '💎 Pivot';
     return '⚡ Action';
+  }
+
+  getEvolutionTooltip(): string {
+    const first = this.note.firstSeenDate || '';
+    const last = this.note.lastTouchedDate || '';
+    const count = this.note.evolutionLog?.length || this.note.rolloverCount || 1;
+    return first && last && first !== last
+      ? `Filiation suivie sur ${count} étapes (${first} → ${last})`
+      : `Reportée / consolidée ${count} fois`;
   }
 
   get hasConnectionsOrCluster(): boolean {

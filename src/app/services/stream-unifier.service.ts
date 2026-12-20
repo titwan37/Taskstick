@@ -568,7 +568,7 @@ export class StreamUnifierService {
    * or link after as a logical continuation (0.34 <= score < 0.85 in same business stream).
    */
   findBestLineageParent(
-    candidate: Pick<ADHDPostItNote, 'title' | 'content' | 'tags' | 'businessStream'>,
+    candidate: { title: string; content?: string; tags?: string[]; businessStream?: BusinessStreamId },
     existingNotes: ADHDPostItNote[]
   ): { match: ADHDPostItNote; score: number; relation: 'duplicate' | 'continuation' } | null {
     const stream = candidate.businessStream

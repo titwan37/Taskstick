@@ -148,3 +148,94 @@ Taskstick has been upgraded to **v3.0 ("Road, Lineage & Voice Coach Edition")** 
 - `npm --prefix c:\Dev\Taskstick run build -- --base-href /taskstick/` — **Passed (exit 0)** (all new component CSS files are under budget; existing `ideation-wall.css` triggered a non-blocking warning at `14.88 kB` vs `12 kB` warning / `20 kB` error)
 - `node --check tools/sync-server.mjs` — **Passed (exit 0)**
 - Live smoke test against `tools/sync-server.mjs` — returned `SYNC_SMOKE_OK { health: 200, afterPush1: 2, afterTombstone: 1 }` verifying LWW merge and tombstone deletion.
+
+---
+
+Analyzed taskstick-graph.model.ts:L1-130
+Analyzed taskstick-store.service.ts:L620-780
+Analyzed taskstick-store.service.ts:L1960-2380
+Analyzed ideation-wall-template.html:L1-120
+Analyzed personal-coach.service.ts:L230-390
+Analyzed coach-road-assistant.component.ts:L1-180
+Analyzed storage-migration.adapter.ts:L60-151
+Used tool: exit_plan_mode
+Edited taskstick-graph.model.ts
+Edited taskstick-graph.model.ts
+Edited storage-migration.adapter.ts
+Created stream-unifier.service.ts
+Analyzed taskstick-store.service.ts:L15-80
+Analyzed taskstick-store.service.ts:L622-765
+Analyzed taskstick-store.service.ts:L2380-2439
+Edited taskstick-store.service.ts
+
+Error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h0m18s. (Error ID: 0aebcf17-1143-445e-8cc7-472604c88409-3370)
+
+Edited date-selector.component.ts
+Edited board-fusion-modal.component.ts
+Analyzed ideation-wall.css:L680-872
+Analyzed ideation-wall.css:L668-686
+Edited post-it-node.component.ts
+Edited ideation-wall.component.ts
+Edited ideation-wall-template.html
+Edited ideation-wall.css
+Analyzed personal-coach.service.ts:L485-541
+Edited personal-coach.service.ts
+Edited coach-road-assistant.css
+Edited coach-road-assistant.component.ts
+Created stream-unifier.service.spec.ts
+Edited taskstick3-improvement.md
+Ran verify app TypeScript compilation
+Ran verify spec TypeScript compilation · Exited with code 1
+Ran build Taskstick production bundle
+Edited stream-unifier.service.ts
+Ran re-verify spec TypeScript compilation
+Ran final check of app TypeScript compilation
+
+Implemented the **Living Master Board (`🌐 Tableau Maître`)**, **1-Click Historical Chronological Unifier**, and **Hands-Free Driving Business-Stream Copilot**!
+
+---
+
+### 1. Root-Cause Prefix Fix & Automatic Categorization
+- **Fixed MMD Round-Trip Bug** in [storage-migration.adapter.ts](file:///c:/Dev/Taskstick/src/app/services/storage-migration.adapter.ts):
+  - Tags are now always serialized with `#` (`#thème`, `#sous-tâche`) so they never leak into note titles.
+  - `extractStructuredTokens()` iteratively strips stacked legacy prefixes (`task:`, `[ ]`, `[✓]`, `(yellow)`, `(pink)`) and trailing tokens (`sous-tâche`, `thème`) while recovering true `status`, `color`, `nature`, and `tags`.
+- **6 Daily Business Streams** in [stream-unifier.service.ts](file:///c:/Dev/Taskstick/src/app/services/stream-unifier.service.ts):
+  - `⚖️ Admin & Juridique` (*Betreibungsamt, Strassenverkehrsamt, Avocat, Unia, ArtzKasse, ZAV, Groth, Impôts, Factures…*)
+  - `💼 Carrière & Jobs` (*Portfolio, Aristo, CV, Offres, Clients…*)
+  - `💻 Tech & Projets` (*Archivist, brickForge, CodBot, Code, API, Bugs…*)
+  - `🏠 Maison & Réparations` (*Karscher, Scooter, Nettoyer, Dame du Vendredi, Garage, Courses…*)
+  - `🚗 Route & Déplacements` (*Appels, Trajets, RDV, Zurich, Affoltern, Colis…*)
+  - `📥 Général & Idées`
+
+---
+
+### 2. One-Click Historical Unification into One Living Master Board
+- **Chronological Replay Engine** (`buildUnifiedMasterGraph` in [stream-unifier.service.ts](file:///c:/Dev/Taskstick/src/app/services/stream-unifier.service.ts) + `unifyAllHistoricalBoardsIntoMaster()` in [taskstick-store.service.ts](file:///c:/Dev/Taskstick/src/app/services/taskstick-store.service.ts)):
+  - Replays all `YYYYMMDD` daily boards **oldest → newest** into **`🌐 Tableau Maître (Vivant)`** (`board-master`), without deleting your historical daily archives.
+  - **Monotonic Completion & Evolution Log**: Tasks open in May and marked `✓` Done in November resolve to **✓ Done** with their full date history stored in `evolutionLog` (`↻ Xj` badge on [post-it-node.component.ts](file:///c:/Dev/Taskstick/src/app/ideation-wall/post-it-node.component.ts)).
+  - **Logical Filiation Inference**: Automatically links related sequential tasks within the same Business Stream (e.g., *Lettre à Mr Groth* → *Relancer Mr Groth*) via `depends_on` / `parent_of` and wraps each stream in a clean auto-fitted `WhiteboardZone`.
+  - **Auto-Boot**: Once `🌐 Tableau Maître` is populated, Taskstick opens directly onto it every day instead of creating empty daily silos (while keeping past dates under `🗄️ Archives Quotidiennes` in [date-selector.component.ts](file:///c:/Dev/Taskstick/src/app/date-selector/date-selector.component.ts)).
+
+---
+
+### 3. Managing Complexity on the Wall
+- Added a **Stream Lens & Active Horizon Bar** below the top toolbar in [ideation-wall-template.html](file:///c:/Dev/Taskstick/src/app/ideation-wall/ideation-wall-template.html) and [ideation-wall.component.ts](file:///c:/Dev/Taskstick/src/app/ideation-wall/ideation-wall.component.ts):
+  - **1-Tap Stream Lenses**: `🌐 Tous`, `⚖️ Admin`, `💼 Jobs`, `💻 Tech`, `🏠 Maison`, `🚗 Route` with live counts.
+  - **Active Horizon Toggle**: `✓ Masquer terminées` hides finished clutter from the 2D wall while keeping your historical trail visible in **🧬 Lineage KG**.
+  - **1-Tap Actions**: `🌐 Unifier l'Historique` (also available with full dry-run preview in [board-fusion-modal.component.ts](file:///c:/Dev/Taskstick/src/app/ideation-wall/board-fusion-modal.component.ts)) and `🧼 Nettoyer & Classer` for in-place title cleanup.
+  - Fixed horizontal button clipping on `.wall-toolbar` in [ideation-wall.css](file:///c:/Dev/Taskstick/src/app/ideation-wall/ideation-wall.css).
+
+---
+
+### 4. Hands-Free Driving Business-Stream Copilot (`🚗 Mode Route`)
+Upgraded [coach-road-assistant.component.ts](file:///c:/Dev/Taskstick/src/app/coach-assistant/coach-road-assistant.component.ts) and [personal-coach.service.ts](file:///c:/Dev/Taskstick/src/app/services/personal-coach.service.ts) for eyes-free use on the road:
+- **Thumb-Friendly Stream Pills & Driving Queue**: Filter your driving queue by Business Stream (`⚖️ Admin`, `🏠 Maison`, `💼 Jobs`, etc.) and cycle tasks with **`⏭️ Passer`** (or say *"Suivante"*).
+- **1-Tap & Voice Blocker Solver (`🛠️ Débloquer Flux`)**: Tap **`🛠️ Débloquer Flux`** or say *"Débloque"* to diagnose why a dossier is stalling, hear a concrete **3-step stream-specific resolution plan aloud via TTS**, automatically record the `ramCheckpoint`, and optionally spawn the 1st micro-step onto the board.
+- **Auto-Categorized & Lineage-Linked Voice Capture**: Say *"Ajoute relancer Mr Groth"* or *"Checkpoint : rappel jeudi 14h"* — Taskstick classifies the Business Stream, automatically links the new task after its matching predecessor (`addSmartTaskWithLineage`), and confirms the link aloud.
+
+---
+
+### Verification
+- Added unit test suite [stream-unifier.service.spec.ts](file:///c:/Dev/Taskstick/src/app/services/stream-unifier.service.spec.ts) verifying legacy title cleanup, Swiss/FR stream classification, chronological multi-date unification, auto-lineage parent linking, and driving TTS resolution scripts.
+- `npx tsc --project tsconfig.app.json --noEmit` & `npx tsc --project tsconfig.spec.json --noEmit` — **0 errors**.
+- `npm run build -- --base-href /taskstick/` — **Passed (exit 0)**.

@@ -5,10 +5,12 @@ import { FormsModule } from '@angular/forms';
 import { TaskstickStoreService } from '../services/taskstick-store.service';
 import { BoardSimilarityService } from '../services/board-similarity.service';
 import { BoardSyncService } from '../services/board-sync.service';
+import { BUSINESS_STREAMS } from '../services/stream-unifier.service';
 import {
   ADHDPostItNote,
   BoardSimilarityMatch,
-  IdeationWallSnapshot
+  IdeationWallSnapshot,
+  UnificationPreviewReport
 } from '../models/taskstick-graph.model';
 
 @Component({
@@ -21,7 +23,7 @@ import {
       <div class="fusion-modal" (click)="$event.stopPropagation()">
         <div class="fusion-header">
           <div>
-            <div class="fusion-title">🗂️ Tableaux, Fusion & Sync</div>
+            <div class="fusion-title">🌐 Unification, Tableaux & Sync</div>
             <div class="fusion-sub">
               Actif : <strong>{{ formatKey(store.selectedDateKey()) }}</strong> ({{ store.notes().length }} Post-it)
             </div>
@@ -30,8 +32,11 @@ import {
         </div>
 
         <div class="tab-bar">
+          <button type="button" class="tab-btn" [class.active]="activeTab === 'unify'" (click)="openUnifyTab()">
+            🌐 Unifier Tout
+          </button>
           <button type="button" class="tab-btn" [class.active]="activeTab === 'merge'" (click)="activeTab = 'merge'">
-            🔀 Continuité & Fusion
+            🔀 Fusion Sélective
           </button>
           <button type="button" class="tab-btn" [class.active]="activeTab === 'similar'" (click)="openSimilarTab()">
             🔍 Doublons ({{ recurringClusters().length }})
@@ -42,6 +47,64 @@ import {
         </div>
 
         <div class="fusion-body">
+          <!-- TAB 0: 1-CLICK LIVING MASTER BOARD UNIFIER -->
+          <ng-container *ngIf="activeTab === 'unify'">
+            <div class="card-box" *ngIf="unifyPreview() as up">
+              <div class="card-label">
+                🌐 Consolidation Chronologique en 1 Tableau Maître Vivant
+              </div>
+              <div style="font-size:12px; color:#cbd5e1; line-height:1.45;">
+                Rejoue vos <strong>{{ up.sourceBoardCount }}</strong> journaux historiques du plus ancien au plus récent, nettoie les préfixes <code>task: (yellow)</code> / <code>[ ]</code>, fusionne les évolutions d'une même tâche, préserve les tâches achevées ✓ et organise par flux métier. Vos archives quotidiennes restent intactes.
+              </div>
+
+              <div class="row-inline" style="gap:10px;">
+                <span class="status-pill">{{ up.rawNoteCount }} cartes brutes → <strong>{{ up.canonicalNoteCount }} uniques</strong></span>
+                <span class="status-pill synced">−{{ up.duplicatesMerged }} doublons fusionnés</span>
+                <span class="status-pill">⭕ {{ up.openCount }} en cours · ✓ {{ up.completedCount }} faites</span>
+                <span class="status-pill">🔗 +{{ up.inferredFiliations }} filiations</span>
+              </div>
+
+              <div class="row-inline" style="gap:6px;">
+                <ng-container *ngFor="let s of streams">
+                  <span class="sim-badge" *ngIf="up.byStream[s.id] > 0">
+                    {{ s.icon }} {{ s.shortLabel }}: {{ up.byStream[s.id] }}
+                  </span>
+                </ng-container>
+              </div>
+
+              <div class="preview-list" *ngIf="up.sampleEvolutions.length > 0" style="max-height:150px;">
+                <div *ngFor="let ev of up.sampleEvolutions" class="preview-row">
+                  <span class="preview-title">
+                    {{ ev.finalStatus === 'done_check' || ev.finalStatus === 'done_cross' ? '✓' : '⭕' }}
+                    <strong>{{ ev.title }}</strong>
+                  </span>
+                  <span class="sim-badge">{{ ev.dates.length }} dates suivies</span>
+                </div>
+              </div>
+
+              <div class="row-inline">
+                <button
+                  type="button"
+                  class="op-btn primary"
+                  style="flex:1;"
+                  [disabled]="up.rawNoteCount === 0"
+                  (click)="runFullMasterUnification()">
+                  🚀 Unifier tout l'Historique dans le Tableau Maître
+                </button>
+              </div>
+            </div>
+
+            <div class="card-box">
+              <div class="card-label">🧼 Nettoyage & Catégorisation sur place (tableau actuel uniquement)</div>
+              <div class="row-inline">
+                <button type="button" class="op-btn accent" (click)="cleanCurrentBoardOnly()">
+                  🧼 Nettoyer les titres & Classer par Flux Métier
+                </button>
+                <button type="button" class="op-btn" (click)="clearBoard(true)">✓ Masquer/Retirer terminées</button>
+              </div>
+            </div>
+          </ng-container>
+
           <!-- TAB 1: SELECTIVE MERGE & CONTINUITY -->
           <ng-container *ngIf="activeTab === 'merge'">
             <div class="card-box">
@@ -56,10 +119,10 @@ import {
               <div class="card-label">2. Choisir la source à fusionner ou rouvrir</div>
               <div class="row-inline">
                 <select class="field-input" [(ngModel)]="selectedSourceKey" (ngModelChange)="loadSourcePreview()">
-                  <optgroup label="📌 Tableaux Permanents">
+                  <optgroup label="📌 Tableaux Vivants">
                     <option *ngFor="let b of otherPersistentBoards" [value]="b.id">{{ b.icon }} {{ b.title }}</option>
                   </optgroup>
-                  <optgroup label="📅 Journaux Quotidiens">
+                  <optgroup label="🗄️ Archives Quotidiennes">
                     <option *ngFor="let d of otherDailyDates" [value]="d">📆 {{ formatKey(d) }}</option>
                   </optgroup>
                 </select>
@@ -208,7 +271,10 @@ export class BoardFusionModalComponent implements OnInit {
   sync = inject(BoardSyncService);
 
   Math = Math;
-  activeTab: 'merge' | 'similar' | 'sync' = 'merge';
+  streams = BUSINESS_STREAMS;
+  activeTab: 'unify' | 'merge' | 'similar' | 'sync' = 'unify';
+
+  readonly unifyPreview = signal<UnificationPreviewReport | null>(null);
 
   selectedSourceKey = '';
   onlyOpen = true;
@@ -238,11 +304,31 @@ export class BoardFusionModalComponent implements OnInit {
   async ngOnInit() {
     this.syncUrlDraft = this.sync.syncEndpoint();
     await this.store.refreshAvailableDates();
+    this.unifyPreview.set(await this.store.previewMasterUnification());
     this.selectedSourceKey = this.otherDailyDates[0] || this.otherPersistentBoards[0]?.id || '';
     if (this.selectedSourceKey) {
       await this.loadSourcePreview();
     }
     await this.refreshRecurringClusters();
+  }
+
+  async openUnifyTab() {
+    this.activeTab = 'unify';
+    this.unifyPreview.set(await this.store.previewMasterUnification());
+  }
+
+  async runFullMasterUnification() {
+    const report = await this.store.unifyAllHistoricalBoardsIntoMaster();
+    this.toast.emit(
+      `🌐 Tableau Maître unifié : ${report.canonicalNoteCount} tâches uniques (−${report.duplicatesMerged} doublons, +${report.inferredFiliations} filiations) !`
+    );
+    this.close.emit();
+  }
+
+  async cleanCurrentBoardOnly() {
+    const count = await this.store.cleanAndCategorizeActiveBoard();
+    this.toast.emit(`🧼 ${count} Post-it nettoyés et rangés par Flux Métier !`);
+    this.close.emit();
   }
 
   formatKey = (key: string): string => {
@@ -274,7 +360,6 @@ export class BoardFusionModalComponent implements OnInit {
     const matches = this.similarity.compareBoards(this.store.notes(), this.previewNotes, 0.42);
     this.matchMap = new Map(matches.map(m => [m.incomingNote.id, m]));
 
-    // Pre-select non-duplicate incoming notes
     this.selectedIds = new Set(
       this.previewNotes
         .filter(n => {

@@ -1,11 +1,12 @@
 // src/app/coach-assistant/coach-road-assistant.component.ts
-import { Component, Input, OnInit, inject } from '@angular/core';
+import { Component, Input, OnInit, inject, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { TaskstickStoreService } from '../services/taskstick-store.service';
+import { TaskstickStoreService, MASTER_BOARD_ID } from '../services/taskstick-store.service';
 import { VoiceDiarizationService } from '../services/voice-diarization.service';
 import { PersonalCoachService } from '../services/personal-coach.service';
-import { KbFact } from '../models/taskstick-graph.model';
+import { BUSINESS_STREAMS } from '../services/stream-unifier.service';
+import { ADHDPostItNote, BusinessStreamId, KbFact } from '../models/taskstick-graph.model';
 
 @Component({
   selector: 'app-coach-road-assistant',
@@ -27,36 +28,36 @@ import { KbFact } from '../models/taskstick-graph.model';
       </div>
 
       <div class="coach-body">
-        <!-- TARGET BOARD SELECTOR (SHARED) -->
+        <!-- TARGET BOARD & QUICK UNIFY BAR -->
         <div class="pill-row">
-          <span style="font-size:11px; color:#94a3b8; font-weight:700;">Cible :</span>
+          <span style="font-size:11px; color:#94a3b8; font-weight:700;">Tableau :</span>
           <button
             *ngFor="let b of store.persistentBoards()"
             type="button"
             class="pill-btn"
-            [class.active]="targetBoardKey === b.id"
-            (click)="targetBoardKey = b.id">
+            [class.active]="store.selectedDateKey() === b.id"
+            (click)="switchDrivingBoard(b.id)">
             {{ b.icon }} {{ b.title }}
           </button>
           <button
+            *ngIf="store.fragmentedDailyBoardsCount() > 0"
             type="button"
-            class="pill-btn"
-            [class.active]="targetBoardKey === store.selectedDateKey()"
-            (click)="targetBoardKey = store.selectedDateKey()">
-            📅 Actif
+            class="pill-btn warn"
+            (click)="unifyBoardsHandsFree()">
+            🌐 Unifier ({{ store.fragmentedDailyBoardsCount() }} j.)
           </button>
         </div>
 
-        <!-- TAB 1: HANDS-FREE ROAD HUD -->
+        <!-- TAB 1: HANDS-FREE DRIVING BUSINESS-STREAM COPILOT -->
         <ng-container *ngIf="mode === 'road'">
           <button
             type="button"
             class="hud-mic-btn"
             [class.recording]="voice.isRecording()"
             (click)="toggleRoadVoice()">
-            <span>{{ voice.isRecording() ? '🔴 ÉCOUTE ACTIVE — TAP POUR STOP' : '🎙️ PARLER AU COACH ROUTE' }}</span>
-            <span style="font-size:11px; font-weight:700; opacity:.85;">
-              {{ voice.activeNodeUsed() }} · Locuteur : {{ voice.activeSpeakerLabel() }}
+            <span>{{ voice.isRecording() ? '🔴 ÉCOUTE ACTIVE — TAP POUR STOP' : '🎙️ PARLER AU COPILOTE ROUTE' }}</span>
+            <span style="font-size:11px; font-weight:700; opacity:.88;">
+              « Ajoute… » · « Débloque » · « Checkpoint… » · « Terminé »
             </span>
           </button>
 
@@ -64,24 +65,93 @@ import { KbFact } from '../models/taskstick-graph.model';
             <div class="level-fill" [style.width.%]="voice.audioLevel() * 100"></div>
           </div>
 
+          <!-- BUSINESS STREAM FILTER PILLS FOR DRIVING -->
+          <div class="pill-row">
+            <button
+              type="button"
+              class="pill-btn"
+              [class.active]="coach.activeDrivingStream() === 'all'"
+              (click)="selectDrivingStream('all')">
+              🌐 Tous ({{ allOpenActionable().length }})
+            </button>
+            <ng-container *ngFor="let s of streams">
+              <button
+                *ngIf="countForStream(s.id) > 0 || coach.activeDrivingStream() === s.id"
+                type="button"
+                class="pill-btn"
+                [class.active]="coach.activeDrivingStream() === s.id"
+                (click)="selectDrivingStream(s.id)">
+                {{ s.icon }} {{ s.shortLabel }} ({{ countForStream(s.id) }})
+              </button>
+            </ng-container>
+          </div>
+
+          <!-- DRIVING QUEUE SPOTLIGHT & PROBLEM SOLVER -->
           <div class="spotlight-box">
-            <span style="font-size:11px; font-weight:800; color:#ffb066;">⚡ PROCHAINE TÂCHE PRIORITAIRE</span>
-            <div class="spotlight-title">
-              {{ store.topStartingPoint()?.title || 'Aucune action prioritaire en attente 🎉' }}
+            <div class="spotlight-top">
+              <span style="font-size:11px; font-weight:800; color:#ffb066;">
+                {{ currentStreamLabel() }}
+              </span>
+              <span style="font-size:11px; color:#cbd5e1;" *ngIf="drivingQueue().length > 0">
+                File : {{ safeQueueIdx() + 1 }} / {{ drivingQueue().length }}
+              </span>
             </div>
-            <div class="pill-row">
-              <button type="button" class="pill-btn active" (click)="readBriefAloud()">
+
+            <div class="spotlight-title">
+              {{ currentDrivingTask()?.title || 'Aucune action ouverte dans ce flux 🎉' }}
+            </div>
+
+            <div class="lineage-hint" *ngIf="currentDrivingTask() as task">
+              <div *ngIf="getLineageSummary(task) as lin">{{ lin }}</div>
+              <div *ngIf="task.ramCheckpoint" style="color:#6ee7b7; margin-top:3px;">
+                📌 Checkpoint : {{ task.ramCheckpoint }}
+              </div>
+            </div>
+
+            <div class="drive-grid" *ngIf="currentDrivingTask() as task">
+              <button type="button" class="pill-btn active drive-btn" (click)="readCurrentTaskAloud(task)">
                 🔊 Écouter Brief
               </button>
+              <button type="button" class="pill-btn solve drive-btn" (click)="solveCurrentBlocker(task, false)">
+                🛠️ Débloquer Flux
+              </button>
+              <button type="button" class="pill-btn drive-btn" (click)="stepQueue(1)">
+                ⏭️ Passer ({{ drivingQueue().length }})
+              </button>
+              <button type="button" class="pill-btn ok drive-btn" (click)="completeTopTask(task.id)">
+                ✓ Terminé → Suiv.
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="pill-btn warn"
+              *ngIf="voice.isSpeaking()"
+              (click)="voice.stopSpeaking()">
+              ⏹️ Stop Lecture Vocale
+            </button>
+          </div>
+
+          <!-- ACTIVE 3-STEP BUSINESS STREAM SOLUTION CARD -->
+          <div class="solution-box" *ngIf="coach.lastIssueSolution() as sol">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="color:#c4b5fd;">🛠️ Plan de Déblocage — {{ sol.stream.icon }} {{ sol.noteTitle }}</strong>
+              <button type="button" class="pill-btn" style="min-height:28px; padding:3px 8px;" (click)="coach.lastIssueSolution.set(null)">✕</button>
+            </div>
+            <div style="font-size:12px; color:#cbd5e1;">{{ sol.diagnosis }}</div>
+            <div *ngFor="let st of sol.steps; let idx = index" class="solution-step">
+              <strong>{{ idx + 1 }}.</strong> {{ st }}
+            </div>
+            <div class="pill-row">
               <button
+                *ngIf="currentDrivingTask() as task"
                 type="button"
                 class="pill-btn ok"
-                *ngIf="store.topStartingPoint() as top"
-                (click)="completeTopTask(top.id)">
-                ✓ Terminé → Suivante
+                (click)="solveCurrentBlocker(task, true)">
+                ➕ Ajouter le 1er micro-pas lié au Mur
               </button>
-              <button type="button" class="pill-btn warn" *ngIf="voice.isSpeaking()" (click)="voice.stopSpeaking()">
-                ⏹️ Stop Audio
+              <button type="button" class="pill-btn" (click)="voice.speakMarkdown(sol.spokenScript)">
+                🔊 Relire
               </button>
             </div>
           </div>
@@ -93,12 +163,12 @@ import { KbFact } from '../models/taskstick-graph.model';
                 class="txt-input"
                 [(ngModel)]="quickCommand"
                 (keydown.enter)="sendQuickRoadCommand()"
-                placeholder='Ex: "Ajoute acheter du lait" ou "Brief"...' />
+                placeholder='Ex: "Ajoute relancer Mr Groth", "Débloque", "Checkpoint: rappel jeudi"...' />
               <button type="button" class="pill-btn active" (click)="sendQuickRoadCommand()">Envoyer</button>
             </div>
 
             <div *ngIf="lastAssistantReply()" style="padding:10px; border-radius:8px; background:#0f172a; border-left:3px solid #ff7700; font-size:14px;">
-              <strong>Coach :</strong> {{ lastAssistantReply() }}
+              <strong>Copilote :</strong> {{ lastAssistantReply() }}
             </div>
           </div>
         </ng-container>
@@ -155,7 +225,7 @@ import { KbFact } from '../models/taskstick-graph.model';
                 <div>{{ seg.transcript }}</div>
               </div>
               <div *ngIf="voice.segments().length === 0" style="font-size:12px; color:#94a3b8; text-align:center; padding:14px;">
-                Démarrez l'enregistrement ou saisissez des tours de parole pour consolider vos notes.
+                Démarrez l'enregistrement ou saisissez des tours de parole pour consolider vos notes avec filiation automatique.
               </div>
             </div>
 
@@ -169,7 +239,7 @@ import { KbFact } from '../models/taskstick-graph.model';
                 class="pill-btn active"
                 [disabled]="voice.segments().length === 0"
                 (click)="consolidateSession()">
-                ⚡ Consolider & Créer Post-it
+                ⚡ Consolider & Classer par Flux
               </button>
             </div>
             <div *ngIf="consolidationNotice" style="font-size:12px; color:#6ee7b7;">{{ consolidationNotice }}</div>
@@ -213,7 +283,7 @@ import { KbFact } from '../models/taskstick-graph.model';
                 class="txt-input"
                 [(ngModel)]="chatDraft"
                 (keydown.enter)="sendCoachChat()"
-                placeholder="Demandez une synthèse, une priorité, ou un ajout..." />
+                placeholder="Demandez une synthèse, un déblocage, ou un ajout..." />
               <button type="button" class="pill-btn active" [disabled]="coach.isThinking()" (click)="sendCoachChat()">
                 {{ coach.isThinking() ? '…' : 'Envoyer' }}
               </button>
@@ -280,8 +350,37 @@ export class CoachRoadAssistantComponent implements OnInit {
   voice = inject(VoiceDiarizationService);
   coach = inject(PersonalCoachService);
 
+  streams = BUSINESS_STREAMS;
   mode: 'road' | 'diarize' | 'coach' = 'road';
-  targetBoardKey = 'board-road';
+  readonly queueIndex = signal<number>(0);
+
+  readonly allOpenActionable = computed<ADHDPostItNote[]>(() => {
+    const roots = this.store.keystoneEntryPoints();
+    return roots.length > 0
+      ? roots
+      : this.store.notes().filter(n => this.store.isNoteOpen(n) && !this.store.isThemaNote(n));
+  });
+
+  readonly drivingQueue = computed<ADHDPostItNote[]>(() => {
+    const stream = this.coach.activeDrivingStream();
+    const list = this.allOpenActionable();
+    if (stream === 'all') return list;
+    return list.filter(n => {
+      const sid = n.businessStream || this.store.streamUnifier.categorizeStream(n.title, n.content, n.tags).id;
+      return sid === stream;
+    });
+  });
+
+  readonly safeQueueIdx = computed<number>(() => {
+    const len = this.drivingQueue().length;
+    if (len === 0) return 0;
+    return ((this.queueIndex() % len) + len) % len;
+  });
+
+  readonly currentDrivingTask = computed<ADHDPostItNote | null>(() => {
+    const q = this.drivingQueue();
+    return q.length > 0 ? q[this.safeQueueIdx()] : null;
+  });
 
   quickCommand = '';
   manualTurnText = '';
@@ -299,11 +398,81 @@ export class CoachRoadAssistantComponent implements OnInit {
   ttsEndpointDraft = '';
 
   ngOnInit() {
-    this.targetBoardKey = this.store.selectedDateKey() || 'board-road';
     this.coachEndpointDraft = this.coach.config().endpoint;
     this.coachModelDraft = this.coach.config().model;
     this.sttEndpointDraft = this.voice.config().sttEndpoint;
     this.ttsEndpointDraft = this.voice.config().ttsEndpoint;
+  }
+
+  async switchDrivingBoard(boardId: string) {
+    await this.store.switchDate(boardId);
+    this.queueIndex.set(0);
+  }
+
+  async unifyBoardsHandsFree() {
+    await this.coach.sendMessage('Unifie mes tableaux', MASTER_BOARD_ID);
+    this.queueIndex.set(0);
+  }
+
+  selectDrivingStream(streamId: BusinessStreamId | 'all') {
+    this.coach.activeDrivingStream.set(streamId);
+    this.queueIndex.set(0);
+  }
+
+  countForStream(streamId: BusinessStreamId): number {
+    return this.allOpenActionable().filter(n => {
+      const sid = n.businessStream || this.store.streamUnifier.categorizeStream(n.title, n.content, n.tags).id;
+      return sid === streamId;
+    }).length;
+  }
+
+  currentStreamLabel(): string {
+    const task = this.currentDrivingTask();
+    if (!task) return '⚡ FLUX CONDUITE';
+    const meta = this.store.streamUnifier.getStreamMeta(
+      task.businessStream || this.store.streamUnifier.categorizeStream(task.title, task.content, task.tags).id
+    );
+    return `${meta.icon} ${meta.label.toUpperCase()}`;
+  }
+
+  getLineageSummary(task: ADHDPostItNote): string {
+    const parts: string[] = [];
+    const evCount = task.evolutionLog?.length || 0;
+    if (evCount > 1) {
+      parts.push(`↻ Suivie sur ${evCount} dates (depuis ${task.firstSeenDate || task.evolutionLog![0].dateKey})`);
+    } else if ((task.rolloverCount || 0) > 0) {
+      parts.push(`↻ Reportée ${task.rolloverCount}×`);
+    }
+    const ancestors = this.store.getChainActionAncestors(task.id);
+    if (ancestors.length > 0) {
+      parts.push(`Suite de : ${ancestors[ancestors.length - 1].title}`);
+    }
+    const unlocked = this.store.transitiveUnlockMap().get(task.id) || 0;
+    if (unlocked > 0) {
+      parts.push(`Débloque ${unlocked} étape(s)`);
+    }
+    return parts.join(' · ');
+  }
+
+  stepQueue(delta: number) {
+    const len = this.drivingQueue().length;
+    if (len === 0) return;
+    this.queueIndex.update(i => (i + delta + len) % len);
+    const next = this.currentDrivingTask();
+    if (next && this.voice.config().autoSpeakReplies) {
+      const meta = this.store.streamUnifier.getStreamMeta(
+        next.businessStream || this.store.streamUnifier.categorizeStream(next.title, next.content, next.tags).id
+      );
+      this.voice.speakMarkdown(`${meta.shortLabel} : ${next.title}`).catch(() => {});
+    }
+  }
+
+  async readCurrentTaskAloud(task: ADHDPostItNote) {
+    await this.coach.sendMessage('Brief priorités', this.store.selectedDateKey(), task);
+  }
+
+  async solveCurrentBlocker(task: ADHDPostItNote, spawnSubtask: boolean) {
+    await this.coach.solveTaskIssue(task, spawnSubtask);
   }
 
   lastAssistantReply(): string {
@@ -320,7 +489,12 @@ export class CoachRoadAssistantComponent implements OnInit {
     } else {
       await this.voice.startSession(async (seg) => {
         if (this.mode === 'road') {
-          await this.coach.sendMessage(seg.transcript, this.targetBoardKey);
+          const lower = seg.transcript.trim().toLowerCase();
+          if (/^(suivant|suivante|passe|skip|next)\b/.test(lower)) {
+            this.stepQueue(1);
+            return;
+          }
+          await this.coach.sendMessage(seg.transcript, this.store.selectedDateKey(), this.currentDrivingTask());
         }
       });
     }
@@ -334,16 +508,12 @@ export class CoachRoadAssistantComponent implements OnInit {
     }
   }
 
-  async readBriefAloud() {
-    await this.coach.sendMessage('Brief priorités', this.targetBoardKey);
-  }
-
   async completeTopTask(id: string) {
-    await this.store.toggleNoteStatus(id);
-    const next = this.store.topStartingPoint();
+    await this.store.updateNote(id, { status: 'done_check', completedAt: Date.now() });
+    const next = this.currentDrivingTask();
     const msg = next
       ? `Tâche validée ! Suivante : ${next.title}.`
-      : 'Tâche validée ! Plus aucune action prioritaire.';
+      : 'Tâche validée ! Plus aucune action ouverte dans ce flux.';
     if (this.voice.config().autoSpeakReplies) {
       this.voice.speakMarkdown(msg).catch(() => {});
     }
@@ -353,7 +523,7 @@ export class CoachRoadAssistantComponent implements OnInit {
     if (!this.quickCommand.trim()) return;
     const text = this.quickCommand;
     this.quickCommand = '';
-    await this.coach.sendMessage(text, this.targetBoardKey);
+    await this.coach.sendMessage(text, this.store.selectedDateKey(), this.currentDrivingTask());
   }
 
   promptNewSpeaker() {
@@ -373,12 +543,12 @@ export class CoachRoadAssistantComponent implements OnInit {
     if (segs.length === 0) return;
     const res = await this.coach.consolidateAndApplyToBoard(
       segs,
-      this.targetBoardKey,
+      this.store.selectedDateKey(),
       this.exportProfile,
       `Notes Diarisées (${new Date().toISOString().slice(0, 10)})`
     );
     this.consolidatedMarkdown = res.session.consolidatedMarkdown || '';
-    this.consolidationNotice = `✓ ${res.createdCount} Post-it créé(s) sur ${this.targetBoardKey}.`;
+    this.consolidationNotice = `✓ ${res.createdCount} Post-it classé(s) et relié(s) sur le tableau actif.`;
   }
 
   copyMarkdown() {
@@ -406,11 +576,11 @@ export class CoachRoadAssistantComponent implements OnInit {
     if (!this.chatDraft.trim()) return;
     const text = this.chatDraft;
     this.chatDraft = '';
-    await this.coach.sendMessage(text, this.targetBoardKey);
+    await this.coach.sendMessage(text, this.store.selectedDateKey(), this.currentDrivingTask());
   }
 
   async createNoteFromOmission(title: string) {
-    await this.store.addNote({ title, zoneId: this.targetBoardKey, color: 'orange', tags: ['coach'] });
+    await this.store.addSmartTaskWithLineage({ title, boardKey: this.store.selectedDateKey() });
   }
 
   async addKbFact() {

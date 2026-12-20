@@ -3,9 +3,11 @@ import { Injectable, inject, signal } from '@angular/core';
 import { TaskstickDbService } from './taskstick-db.service';
 import { TaskstickStoreService } from './taskstick-store.service';
 import { VoiceDiarizationService } from './voice-diarization.service';
+import { StreamUnifierService, StreamIssueSolution } from './stream-unifier.service';
 import {
   ADHDPostItNote,
   BoardMeta,
+  BusinessStreamId,
   KbFact,
   SpeakerSegment,
   UserKnowledgeBase,
@@ -71,11 +73,14 @@ export class PersonalCoachService {
   private db = inject(TaskstickDbService);
   private store = inject(TaskstickStoreService);
   private voice = inject(VoiceDiarizationService);
+  private streamUnifier = inject(StreamUnifierService);
 
   readonly config = signal<CoachConfig>(this.loadConfig());
   readonly messages = signal<CoachChatMessage[]>([]);
   readonly isThinking = signal<boolean>(false);
   readonly lastAnalysis = signal<WorkspaceAnalysis | null>(null);
+  readonly lastIssueSolution = signal<(StreamIssueSolution & { noteId: string; noteTitle: string }) | null>(null);
+  readonly activeDrivingStream = signal<BusinessStreamId | 'all'>('all');
   readonly userKb = signal<UserKnowledgeBase>({
     profile: this.loadProfile(),
     facts: []
@@ -296,9 +301,73 @@ export class PersonalCoachService {
     return analysis;
   }
 
+  /**
+   * Diagnoses and solves a daily business stream blocker on a specific task (offline-first + optional Ollama),
+   * updates ramCheckpoint, optionally creates the linked micro-action, and reads the solution aloud for driving.
+   */
+  async solveTaskIssue(
+    note: ADHDPostItNote,
+    spawnNextSubtask = false
+  ): Promise<StreamIssueSolution & { noteId: string; noteTitle: string }> {
+    const upstream = this.store.getChainActionAncestors(note.id);
+    const downstream = this.store.getChainActionDescendants(note.id);
+    const baseSolution = this.streamUnifier.generateStreamIssueResolution(note, upstream, downstream);
+
+    // Optional concise Ollama enhancement if reachable
+    const llmPrompt = `Flux métier: ${baseSolution.stream.label}. Tâche: "${note.title}". Détails: "${note.content || ''}". Prérequis: "${upstream.map(u => u.title).join(', ')}". Donne 3 micro-actions ultra-concrètes (1 ligne chacune, <= 12 mots) pour débloquer ce dossier.`;
+    const llmText = await this.callCoachLlm(
+      'Tu es un copilote exécutif concis pour conducteur en voiture. Réponds en 3 lignes commençant par "- " sans intro.',
+      llmPrompt
+    );
+    if (llmText) {
+      const parsedSteps = llmText
+        .split('\n')
+        .map(l => l.replace(/^[-*•\d.)\s]+/, '').trim())
+        .filter(l => l.length > 6)
+        .slice(0, 3);
+      if (parsedSteps.length >= 2) {
+        baseSolution.steps = parsedSteps;
+        baseSolution.nextMicroAction = parsedSteps[0];
+        baseSolution.spokenScript = `${baseSolution.stream.label}. Plan en ${parsedSteps.length} étapes : ${parsedSteps.map((s, i) => `${i + 1}, ${s}`).join('. ')}.`;
+      }
+    }
+
+    await this.store.updateNote(note.id, {
+      ramCheckpoint: baseSolution.nextMicroAction
+    });
+
+    if (spawnNextSubtask) {
+      const created = await this.store.addNote({
+        title: baseSolution.nextMicroAction,
+        zoneId: note.zoneId || this.store.selectedDateKey(),
+        color: baseSolution.stream.color,
+        businessStream: baseSolution.stream.id,
+        tags: [`stream-${baseSolution.stream.id}`, 'sous-tâche', 'coach'],
+        lineageOriginId: note.lineageOriginId || note.id,
+        cognitiveLoad: 'low',
+        estimatedMinutes: 10,
+        position: { x: note.position.x + 250, y: note.position.y + 40 }
+      });
+      await this.store.addEdge(note.id, created.id, 'depends_on');
+    }
+
+    const enriched = { ...baseSolution, noteId: note.id, noteTitle: note.title };
+    this.lastIssueSolution.set(enriched);
+
+    if (this.voice.config().autoSpeakReplies) {
+      this.voice.speakMarkdown(enriched.spokenScript).catch(() => {});
+    }
+
+    return enriched;
+  }
+
   // --- INTERACTIVE CONVERSATIONAL DIALOG & VOICE COMMANDS ---
 
-  async sendMessage(userText: string, targetBoardKey?: string): Promise<CoachChatMessage> {
+  async sendMessage(
+    userText: string,
+    targetBoardKey?: string,
+    focusedNote?: ADHDPostItNote | null
+  ): Promise<CoachChatMessage> {
     const clean = userText.trim();
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const userMsg: CoachChatMessage = {
@@ -315,54 +384,106 @@ export class PersonalCoachService {
     let reply = '';
     let modelUsed = this.config().model;
 
-    // 1. Check fast direct voice/road intents so offline commute works instantly
+    // 1. Check fast direct voice/road intents so offline driving commute works instantaneously
     const lower = clean.toLowerCase();
     const targetKey = targetBoardKey || this.store.selectedDateKey();
+    const activeTask = focusedNote || this.store.topStartingPoint();
 
-    if (/^(ajoute|ajouter|note|rappelle|add)\b/i.test(lower)) {
-      const taskTitle = clean.replace(/^(ajoute|ajouter|note|rappelle[- ]moi de|add)\s+(une tâche|tâche|la tâche|:)?\s*/i, '').trim();
-      if (taskTitle) {
-        await this.store.addNote({
-          title: taskTitle,
-          zoneId: targetKey,
-          color: targetKey === 'board-home' ? 'green' : (targetKey === 'board-road' ? 'blue' : 'yellow'),
-          tags: ['vocal', 'coach'],
-          estimatedMinutes: 15
-        });
-        actionsApplied.push(`+ Post-it "${taskTitle}"`);
-        reply = `C'est noté sur le tableau (${targetKey}) : « ${taskTitle} ».`;
+    if (/^(unifie|consolide|fusionne tout)/i.test(lower)) {
+      const report = await this.store.unifyAllHistoricalBoardsIntoMaster();
+      actionsApplied.push(`🌐 Unifié ${report.canonicalNoteCount} tâches`);
+      reply = `Tableau Maître unifié : ${report.canonicalNoteCount} tâches uniques, ${report.duplicatesMerged} doublons fusionnés et ${report.inferredFiliations} filiations reliées.`;
+      modelUsed = 'local-intent';
+    } else if (/^(filtre|flux|stream)\s+/i.test(lower)) {
+      if (lower.includes('admin') || lower.includes('jurid')) this.activeDrivingStream.set('legal_admin');
+      else if (lower.includes('job') || lower.includes('carri')) this.activeDrivingStream.set('career_jobs');
+      else if (lower.includes('tech') || lower.includes('code') || lower.includes('projet')) this.activeDrivingStream.set('tech_projects');
+      else if (lower.includes('maison') || lower.includes('home')) this.activeDrivingStream.set('home_maintenance');
+      else if (lower.includes('route') || lower.includes('course')) this.activeDrivingStream.set('road_errands');
+      else this.activeDrivingStream.set('all');
+      const s = this.activeDrivingStream();
+      const label = s === 'all' ? 'Tous les flux' : this.streamUnifier.getStreamMeta(s).label;
+      reply = `Filtre conduite activé sur : ${label}.`;
+      modelUsed = 'local-intent';
+    } else if (/^(checkpoint|point d'étape|avancement|j'en suis)\b/i.test(lower)) {
+      const cpText = clean.replace(/^(checkpoint|point d'étape|avancement|j'en suis)\s*:?\s*/i, '').trim();
+      if (activeTask && cpText) {
+        await this.store.updateNote(activeTask.id, { ramCheckpoint: cpText });
+        actionsApplied.push(`📌 Checkpoint sur "${activeTask.title}"`);
+        reply = `Checkpoint enregistré sur « ${activeTask.title} » : ${cpText}.`;
+      } else {
+        reply = `Précisez le texte du checkpoint ou sélectionnez une tâche active.`;
+      }
+      modelUsed = 'local-intent';
+    } else if (/^(d[ée]bloque|r[ée]sous|r[ée]soudre|aide|comment faire|bloque|bloqu[ée])/i.test(lower)) {
+      if (activeTask) {
+        const sol = await this.solveTaskIssue(activeTask, false);
+        actionsApplied.push(`🛠️ Plan déblocage "${activeTask.title}"`);
+        reply = sol.spokenScript;
+        modelUsed = 'stream-solver';
+      } else {
+        reply = `Aucune tâche active sélectionnée à débloquer.`;
         modelUsed = 'local-intent';
       }
+    } else if (/^(ajoute|ajouter|note|rappelle|add|cr[ée]e)\b/i.test(lower)) {
+      const taskTitle = clean.replace(/^(ajoute|ajouter|note|rappelle[- ]moi de|add|cr[ée]e)\s+(une tâche|tâche|la tâche|:)?\s*/i, '').trim();
+      if (taskTitle) {
+        const res = await this.store.addSmartTaskWithLineage({
+          title: taskTitle,
+          boardKey: targetKey,
+          speakerTag: 'Moi'
+        });
+        if (res.wasDuplicateMerged) {
+          actionsApplied.push(`🔗 Doublon enrichi "${res.note.title}"`);
+          reply = `Tâche déjà existante dans ${res.stream.label} : j'ai mis à jour « ${res.note.title} ».`;
+        } else if (res.linkedTo) {
+          actionsApplied.push(`+ "${res.note.title}" → lié à "${res.linkedTo.title}"`);
+          reply = `Ajouté dans ${res.stream.label} et relié en suite logique de « ${res.linkedTo.title} ».`;
+        } else {
+          actionsApplied.push(`+ [${res.stream.shortLabel}] "${res.note.title}"`);
+          reply = `Noté dans le flux ${res.stream.label} : « ${res.note.title} ».`;
+        }
+        modelUsed = 'smart-lineage';
+      }
     } else if (/^(termin[ée]|fini|valide|done|complete)/i.test(lower)) {
-      const top = this.store.topStartingPoint();
-      if (top) {
-        await this.store.toggleNoteStatus(top.id);
-        actionsApplied.push(`✓ Terminé "${top.title}"`);
+      if (activeTask) {
+        await this.store.updateNote(activeTask.id, { status: 'done_check', completedAt: Date.now() });
+        actionsApplied.push(`✓ Terminé "${activeTask.title}"`);
         const next = this.store.topStartingPoint();
         reply = next
-          ? `Bravo ! « ${top.title} » est marqué terminé. Prochaine tâche : « ${next.title} ».`
-          : `Bravo ! « ${top.title} » est terminé. Plus aucune action prioritaire ouverte !`;
+          ? `Bravo ! « ${activeTask.title} » est validé. Prochaine priorité : « ${next.title} ».`
+          : `Bravo ! « ${activeTask.title} » est validé. Plus aucune action prioritaire ouverte !`;
         modelUsed = 'local-intent';
       } else {
         reply = `Aucune tâche ouverte à valider pour l'instant.`;
         modelUsed = 'local-intent';
       }
     } else if (/brief|priorit|quoi faire|prochaine|next/i.test(lower)) {
-      const top = this.store.topStartingPoint();
       const openCount = this.store.rootActionableNotes().length;
-      reply = top
-        ? `Vous avez ${openCount} tâche(s) prêtes. Priorité numéro 1 : « ${top.title} », estimée à ${top.estimatedMinutes || 15} minutes.`
-        : `Tout est calme : aucune action prioritaire ouverte sur ce tableau.`;
+      if (activeTask) {
+        const stream = this.streamUnifier.getStreamMeta(
+          activeTask.businessStream || this.streamUnifier.categorizeStream(activeTask.title, activeTask.content, activeTask.tags).id
+        );
+        const cp = activeTask.ramCheckpoint ? ` Dernier checkpoint : ${activeTask.ramCheckpoint}.` : '';
+        reply = `Flux ${stream.label}, ${openCount} actions prêtes. Priorité : « ${activeTask.title} » (${activeTask.estimatedMinutes || 15} minutes).${cp}`;
+      } else {
+        reply = `Tout est calme : aucune action prioritaire ouverte sur ce tableau.`;
+      }
       modelUsed = 'local-intent';
     } else {
       // 2. Query remote Ollama / Coach endpoint with WORKSPACE_CONTEXT + USER_KNOWLEDGE_BASE
       const wsCtx = await this.buildWorkspaceContext();
       const kbCtx = this.formatKbPromptBlock();
-      const systemPrompt = `Tu es l'assistante personnelle et AI-Coach TDAH de Taskstick (mode route concis, 2-3 phrases max en français).\n${wsCtx}\n${kbCtx}`;
+      const taskCtx = activeTask ? `\nACTIVE_DRIVING_TASK: "${activeTask.title}" (checkpoint: "${activeTask.ramCheckpoint || 'aucun'}")` : '';
+      const systemPrompt = `Tu es le copilote exécutif et AI-Coach TDAH de Taskstick en voiture (réponses vocales très concises, 2-3 phrases max en français, orientées résolution concrète des flux métier).\n${wsCtx}\n${kbCtx}${taskCtx}`;
       const llmText = await this.callCoachLlm(systemPrompt, clean);
 
       if (llmText) {
         reply = llmText;
+      } else if (activeTask) {
+        const sol = this.streamUnifier.generateStreamIssueResolution(activeTask);
+        reply = `[Copilote hors-ligne] ${sol.spokenScript}`;
+        modelUsed = 'offline-stream-solver';
       } else {
         const analysis = await this.analyzeWorkspace();
         reply = `[Mode hors-ligne] ${analysis.summary} ${analysis.focusRecommendation}`;
@@ -381,7 +502,7 @@ export class PersonalCoachService {
     this.messages.update(list => [...list, assistantMsg]);
     this.isThinking.set(false);
 
-    if (this.voice.config().autoSpeakReplies) {
+    if (this.voice.config().autoSpeakReplies && modelUsed !== 'stream-solver') {
       this.voice.speakMarkdown(reply).catch(() => {});
     }
 
@@ -512,14 +633,11 @@ export class PersonalCoachService {
     let createdCount = 0;
     for (const patch of patches) {
       if (patch.kind === 'add_note' && patch.title) {
-        await this.store.addNote({
+        await this.store.addSmartTaskWithLineage({
           title: patch.title,
-          zoneId: targetBoardKey,
+          boardKey: targetBoardKey,
           speakerTag: patch.speaker,
-          color: patch.emphasis ? 'pink' : (targetBoardKey === 'board-home' ? 'green' : 'yellow'),
-          tags: ['vocal', 'diarisé', ...(patch.emphasis ? ['important'] : [])],
-          cognitiveLoad: patch.emphasis ? 'high' : 'low',
-          estimatedMinutes: 15
+          emphasis: patch.emphasis
         });
         createdCount++;
       }

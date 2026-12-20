@@ -161,6 +161,56 @@
     </div>
     </div>
 
+    <!-- Business Stream Lenses, Active Horizon & Smart Unification Sub-Bar -->
+    <div class="stream-lens-bar">
+      <button
+        type="button"
+        class="lens-pill"
+        [class.active]="store.activeStreamLens() === 'all'"
+        (click)="setStreamLens('all')">
+        🌐 Tous ({{ store.filteredNotes().length }}/{{ store.notes().length }})
+      </button>
+      <ng-container *ngFor="let s of streams">
+        <button
+          *ngIf="getStreamCount(s.id) > 0 || store.activeStreamLens() === s.id"
+          type="button"
+          class="lens-pill"
+          [class.active]="store.activeStreamLens() === s.id"
+          (click)="setStreamLens(s.id)">
+          {{ s.icon }} {{ s.shortLabel }} ({{ getStreamCount(s.id) }})
+        </button>
+      </ng-container>
+
+      <div class="lens-spacer"></div>
+
+      <button
+        *ngIf="store.completedCountOnActiveBoard() > 0"
+        type="button"
+        class="lens-pill horizon"
+        [class.active]="store.hideCompletedOnWall()"
+        (click)="store.hideCompletedOnWall.set(!store.hideCompletedOnWall())"
+        title="Masquer les tâches terminées du Mur (toujours visibles dans Lineage KG)">
+        {{ store.hideCompletedOnWall() ? '👁️ En cours (+' + store.completedCountOnActiveBoard() + ' ✓ masquées)' : '✓ Masquer terminées (' + store.completedCountOnActiveBoard() + ')' }}
+      </button>
+
+      <button
+        *ngIf="store.hasDirtyLegacyTitles()"
+        type="button"
+        class="lens-pill clean-cta"
+        (click)="onQuickCleanBoard()"
+        title="Nettoyer les préfixes task:/(yellow)/[ ] et ranger par flux métier">
+        🧼 Nettoyer & Classer
+      </button>
+
+      <button
+        type="button"
+        class="lens-pill unify-cta"
+        (click)="onQuickUnifyAll()"
+        title="Consolider tous les journaux quotidiens en 1 Tableau Maître Vivant sans doublon">
+        🌐 Unifier l'Historique{{ store.fragmentedDailyBoardsCount() > 0 ? ' (' + store.fragmentedDailyBoardsCount() + ' j.)' : '' }}
+      </button>
+    </div>
+
     <!-- Morning Continuity Carry-Over Banner (Taskstick v3) -->
     <div class="continuity-banner" *ngIf="store.pendingCarryOver() as co">
       <span>🌅 <strong>{{ co.openCount }}</strong> tâche(s) non terminée(s) du {{ formatDateLabel(co.sourceBoardKey) }}</span>

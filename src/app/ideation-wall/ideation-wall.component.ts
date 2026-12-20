@@ -7,7 +7,8 @@ import { PostItNodeComponent } from './post-it-node.component';
 import { SvgConnectionLayerComponent } from './svg-connection-layer.component';
 import { PostItContextMenuComponent } from './post-it-context-menu.component';
 import { BoardFusionModalComponent } from './board-fusion-modal.component';
-import { ADHDPostItNote, PostItColor, PostItNature, RelationType, WhiteboardZone } from '../models/taskstick-graph.model';
+import { ADHDPostItNote, BusinessStreamId, PostItColor, PostItNature, RelationType, WhiteboardZone } from '../models/taskstick-graph.model';
+import { BUSINESS_STREAMS } from '../services/stream-unifier.service';
 import { SpeechRecognitionService } from '../services/speech-recognition.service';
 import { AiAgentService, AutoTriageResult, GhostNodePrediction } from '../services/ai-agent.service';
 
@@ -28,6 +29,7 @@ export class IdeationWallComponent implements OnInit, OnDestroy {
   aiAgent = inject(AiAgentService);
 
   readonly defaultModel = 'qwen3:1.7b';
+  readonly streams = BUSINESS_STREAMS;
 
   onModelSelectChange(newModel: string) {
     this.aiAgent.setSelectedModel(newModel);
@@ -55,18 +57,19 @@ export class IdeationWallComponent implements OnInit, OnDestroy {
 
   toggleVoiceDictation() {
     this.speech.toggle('fr-FR', {
-      onFinalResult: (transcript: string) => {
+      onFinalResult: async (transcript: string) => {
         if (!transcript.trim()) return;
-        const transform = this.pz ? this.pz.getTransform() : { x: 0, y: 0, scale: 1 };
-        const spawnX = Math.round((-transform.x + 300) / transform.scale);
-        const spawnY = Math.round((-transform.y + 200) / transform.scale);
-
-        this.store.addNote({
+        const res = await this.store.addSmartTaskWithLineage({
           title: transcript.trim(),
-          color: this.selectedQuickColor,
-          position: { x: spawnX, y: spawnY },
-          tags: ['vocal']
+          speakerTag: 'Moi'
         });
+        if (res.wasDuplicateMerged) {
+          this.showToast(`🔗 Tâche existante enrichie (${res.stream.icon} ${res.stream.shortLabel}) : « ${res.note.title} »`);
+        } else if (res.linkedTo) {
+          this.showToast(`🎙️ Classée ${res.stream.icon} ${res.stream.shortLabel} & reliée après « ${res.linkedTo.title} »`);
+        } else {
+          this.showToast(`🎙️ Ajoutée dans ${res.stream.icon} ${res.stream.shortLabel} : « ${res.note.title} »`);
+        }
       }
     });
   }
@@ -326,22 +329,42 @@ export class IdeationWallComponent implements OnInit, OnDestroy {
     this.selectedQuickColor = colors[(idx + 1) % colors.length];
   }
 
-  addQuickNote() {
+  async addQuickNote() {
     const title = this.quickInputText.trim();
     if (!title) return;
-
-    // Place near current viewport view
-    const transform = this.pz ? this.pz.getTransform() : { x: 0, y: 0, scale: 1 };
-    const spawnX = Math.round((-transform.x + 300) / transform.scale);
-    const spawnY = Math.round((-transform.y + 200) / transform.scale);
-
-    this.store.addNote({
-      title,
-      color: this.selectedQuickColor,
-      position: { x: spawnX, y: spawnY }
-    });
-
     this.quickInputText = '';
+
+    const res = await this.store.addSmartTaskWithLineage({ title });
+    if (res.wasDuplicateMerged) {
+      this.showToast(`🔗 Doublon fusionné dans ${res.stream.icon} ${res.stream.shortLabel} : « ${res.note.title} »`);
+    } else if (res.linkedTo) {
+      this.showToast(`✨ Classée ${res.stream.icon} ${res.stream.shortLabel} & reliée à « ${res.linkedTo.title} »`);
+    }
+  }
+
+  setStreamLens(streamId: BusinessStreamId | 'all') {
+    this.store.activeStreamLens.set(streamId);
+  }
+
+  getStreamCount(streamId: BusinessStreamId): number {
+    const hideDone = this.store.hideCompletedOnWall();
+    return this.store.notes().filter(n => {
+      if (hideDone && this.store.isNoteCompleted(n)) return false;
+      const sid = n.businessStream || this.store.streamUnifier.categorizeStream(n.title, n.content, n.tags).id;
+      return sid === streamId;
+    }).length;
+  }
+
+  async onQuickUnifyAll() {
+    const report = await this.store.unifyAllHistoricalBoardsIntoMaster();
+    this.resetView();
+    this.showToast(`🌐 Tableau Maître unifié : ${report.canonicalNoteCount} tâches uniques (−${report.duplicatesMerged} doublons, +${report.inferredFiliations} filiations) !`);
+  }
+
+  async onQuickCleanBoard() {
+    const count = await this.store.cleanAndCategorizeActiveBoard();
+    this.resetView();
+    this.showToast(`🧼 ${count} tâches nettoyées et classées par Flux Métier !`);
   }
 
   async autoTriageRawThought(rawInput: string): Promise<AutoTriageResult | null> {

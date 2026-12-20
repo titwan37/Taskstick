@@ -19,17 +19,17 @@ import { BoardMeta } from '../models/taskstick-graph.model';
   imports: [CommonModule],
   template: `
     <div class="board-selector-wrap">
-      <select class="board-select" (change)="choose($event)" [value]="selected" title="Changer de tableau (permanent ou quotidien)">
-        <optgroup label="📌 Tableaux Permanents">
+      <select class="board-select" (change)="choose($event)" [value]="selected" title="Tableau Vivant ou Archive Quotidienne">
+        <optgroup label="📌 Tableaux Vivants (Recommandé)">
           <option *ngFor="let b of persistentBoards" [value]="b.id">
             {{ b.icon }} {{ b.title }}
           </option>
         </optgroup>
-        <optgroup label="📅 Journaux Quotidiens">
+        <optgroup label="🗄️ Archives Quotidiennes (Historique)">
           <option *ngFor="let d of dates" [value]="d">{{ format(d) }}</option>
         </optgroup>
       </select>
-      <button type="button" class="add-board-btn" (click)="createBoard()" title="Créer un tableau permanent (ex: Garage, Vacances)">
+      <button type="button" class="add-board-btn" (click)="createBoard()" title="Créer un tableau thématique permanent">
         +
       </button>
     </div>
